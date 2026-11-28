@@ -113,6 +113,63 @@ own a file.
 customize. If agents need a customization point, give them a separate file
 that the kit does *not* ship (like `settings.local.json`, or `SOUL.md`).
 
+### Stored queries in a kit
+
+A kit that ships queries gives agents one line to run instead of SPARQL to
+copy: `syrinx query '<copia/Query/copia-kit-waiting>'`. Every kit ontology
+should have a Query class, so its queries can be shipped this way (goodlux,
+2026-11-28).
+
+**The class.** `<kit>:Query rdfs:subClassOf git-lex:Query`, in the kit's
+folder (`Copia/Query/`). It inherits `sparql`, `parameter` and the required
+`service` from `git-lex:Query`; do not redeclare them. If the class carries
+its own `git-lex:authoringGuidance`, that text is what an author sees, so it
+must say to set `service` (copy git-lex's wording).
+
+**The document.** `content/<Folder>/Query/<kit>-kit-<name>.md`:
+
+````markdown
+---
+copia.Query.id: <copia/Query/copia-kit-image>
+copia.Query.title: "Everything Pan knows about one image"
+copia.Query.service: "pan"
+copia.Query.parameter: "image:iri"
+copia.Query.kitManaged: true
+---
+
+# Everything Pan knows about one image
+
+> **Delivered by the copia kit.** `git lex kit-update` replaces this file, so
+> do not edit it. To change it, copy it to a new name of your own.
+
+```sparql
+PREFIX pan: <https://repolex.ai/ontology/pan/>
+SELECT ?p ?o WHERE { ?image ?p ?o }
+```
+````
+
+Things that are easy to get wrong:
+
+- **The id is the name.** A query is run by its id exactly as stored, in
+  quotes on the command line: `git lex query '<soul/Query/soul-kit-recent>'`.
+  The id uses the kit's lowercase name (`soul`), not the folder (`Soul`).
+- **`service` is required** and says which daemon runs it: `git-lex`, `pan`,
+  `ravel`, `horae`, `punctum`, or `syrinx`. Each tool runs only its own
+  service and names `syrinx query` for the rest. `syrinx` means the query
+  joins several stores; only then does the text use `SERVICE` blocks. A query
+  for one store is written as plain triples, with no `SERVICE` wrapper.
+- **Declare every prefix you use that is not a kit prefix in the soul.**
+  gitlexd reads and fills in a query before anyone runs it, and it knows only
+  the prefixes of kits installed in that soul. `pan:`, `horae:`, `ravel:` and
+  `punctum:` must be declared in the query.
+- **An `iri` parameter takes a relative id.** `image=pan/Image/abc12345` is
+  resolved against the caller's own store, the same base Pan and the other
+  daemons use.
+- **`.lex/query/` is gone.** git-lex no longer reads it; a query there is
+  found by nothing.
+- **Check it:** `git lex query` lists the soul's stored queries with their
+  service; then run yours through the tool its service names.
+
 ### A Shared Working Tree Is a Shared Commit
 
 The rules above are about the kit overwriting *you*. This one is about your
@@ -246,26 +303,12 @@ one (the edit would be reverted).
 
 ### Skill Naming
 
-Kit-shipped skills are named:
-
-```
-<namespace>-<base|fork>-<name>
-```
-
-- **`<namespace>`** — whose skill it is (`lex` for git-lex's own).
-- **`<base|fork>`** — whether it is meant to be run from a fork, or only from
-  the base repo. This is the part that saves someone from running a skill
-  somewhere it will do the wrong thing.
-- **`<name>`** — what it does, in the fewest words that stay clear.
-
-Example: `lex-base-write-ontology`.
-
-**The filename, the `skillId`, and every documented invocation must match.** A
-skill whose id and invocation disagree is worse than one with a poor name,
-because the failure shows up at call time rather than at read time.
-
-Some foundational skills (such as `journal`, `search-your-soul`, and `check-mail`)
-use single-word naming for historical compatibility.
+A kit-delivered skill follows the same rule as every document a kit delivers:
+`<kit>-kit-<name>` (`soul-kit-journal`, `copia-kit-make-a-scene`). The file
+name, the skill's `id`, and every documented invocation (`/soul-kit-journal
+read`) must match. A skill whose id and invocation disagree is worse than one
+with a poor name, because the failure shows up at call time rather than at read
+time.
 
 ## kit-update, End to End
 
