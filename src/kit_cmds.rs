@@ -1143,7 +1143,7 @@ mod engine_gitignore_tests {
         let lines = block_lines(&got);
         assert_eq!(
             lines,
-            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/"]
+            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
         // .weave/ retired 2026-08-04 (Rob; fleet swept clean first) — a
         // re-emitted block must NOT reintroduce it.
@@ -1258,7 +1258,7 @@ mod engine_gitignore_tests {
         let lines = block_lines(&got);
         assert_eq!(
             lines,
-            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/"]
+            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
         assert!(!got.contains(".weave/"), "retired entry must be dropped on rewrite");
         assert!(got.contains("keepme/"), "content before the block is preserved");
@@ -1275,7 +1275,7 @@ mod engine_gitignore_tests {
         let lines = block_lines(&got);
         assert_eq!(
             lines,
-            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/"]
+            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
         assert!(!got.contains(".weave/"));
         assert_eq!(got.matches(ENGINE_GITIGNORE_BEGIN).count(), 1);

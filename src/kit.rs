@@ -2089,6 +2089,10 @@ const ENGINE_IGNORE: &[EngineIgnore] = &[
     EngineIgnore { dir: ".ravel/", legacy: Some(&["oxigraph", "transcripts"]) },
     // Pan adopts the pocket young; defensive single entry.
     EngineIgnore { dir: ".pan/", legacy: Some(&["oxigraph"]) },
+    // Punctum was born after the pocket law: only `.punctum/_ignore/` ever
+    // held its store, so there is no legacy path to wait for (th34's copia
+    // run, 2026-11-28: without it, `git lex save` committed Punctum's store).
+    EngineIgnore { dir: ".punctum/", legacy: Some(&[]) },
 ];
 
 /// git-lex's own pocket entry. UNCONDITIONAL: the legacy store lived under

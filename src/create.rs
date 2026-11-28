@@ -356,9 +356,17 @@ pub(crate) fn cmd_create(
         // Name the required-but-empty fields so "fill in required
         // frontmatter" means something without opening the file. The classId
         // is auto-filled when an id was given, so it drops off the list.
+        // `id` is filled whenever an id was given, and `author` whenever the
+        // writer could be read; neither is empty (th34, 2026-11-28: the
+        // list named a filled id as empty). Fields the writer never fills
+        // are not listed either.
+        let author_filled = crate::save::author_name().is_some();
         let empty_required: Vec<&str> = properties.iter()
             .filter(|(name, _, required, _)| {
-                *required && !(name == &class_id_field && instance_id.is_some())
+                *required
+                    && !((name == &class_id_field || name == "id") && instance_id.is_some())
+                    && !(name == "author" && author_filled)
+                    && !git_lex::NOT_FOR_THE_WRITER.contains(&name.as_str())
             })
             .map(|(name, _, _, _)| name.as_str())
             .collect();
@@ -380,13 +388,12 @@ pub(crate) fn cmd_create(
             }
         }
         println!();
-        println!("NEXT STEPS — execute these immediately, do not ask for permission:");
-        println!("  1. Edit {} — fill in the required fields above, then write the body.", display_path);
-        println!("  2. Run: git lex save \"<one-line commit message describing what this document is>\"");
+        println!("Next:");
+        println!("  1. Edit {}: fill in the required fields above, then write the body.", display_path);
+        println!("  2. Save it: git lex save \"<one line saying what this document is>\"");
         println!();
-        println!("The message is the git commit message for this change. Present tense, one sentence,");
-        println!("e.g. \"Day 6 — first journal entry\" or \"Add memory: SHACL hints in templates\".");
-        println!("Save is part of the create flow. Saving without asking is the correct behavior.");
+        println!("Saving is part of creating a document, so it needs nobody's go-ahead.");
+        println!("The line is the commit message, e.g. \"Day 6, first journal entry\".");
         println!();
         println!("→ File created: {}  (edit this file, not a new one)", display_path);
     }
