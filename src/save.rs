@@ -425,11 +425,9 @@ pub(crate) fn cmd_validate() -> Outcome<bool> {
     // (task #29: a stale kit/-tier copy shadowing canonical shapes) and
     // skipping its shadow-fossil audit warning.
     //
-    // SCOPE: validation runs against the DOMAIN kit only, deliberately for
-    // now — frontmatter_to_turtle extracts only domain-kit keys, so
-    // optional-kit facts are neither emitted nor judged by this gate.
-    // Widening to all_shape_files() must land TOGETHER with multi-kit
-    // extraction (board #82's domain-less-property rework), not alone.
+    // SCOPE: the domain kit first, then every other installed kit with
+    // shapes (below). frontmatter_to_turtle reads one kit's keys per call,
+    // so each pass judges only that kit's documents.
     let shapes_ttl = ontology::read_kit_shapes(&kit);
 
     if shapes_ttl.is_empty() {
@@ -448,6 +446,26 @@ pub(crate) fn cmd_validate() -> Outcome<bool> {
     let mut tally = ValidationTally::default();
     for filepath in &files {
         validate_document(filepath, &root, &kit, &compiled_shapes, &mut tally);
+    }
+    // Every other installed kit's documents are judged by that kit's own
+    // shapes (w3bl0rd, 2026-11-28: copia documents were never validated, so
+    // `affordance: "flying"` passed). Extraction reads one kit's keys at a
+    // time, so each kit's pass sees only its own documents. A kit that
+    // ships no shapes (base) is skipped.
+    for other in git_lex::installed_kit_specs(&root) {
+        if other == kit {
+            continue;
+        }
+        let other_ttl = ontology::read_kit_shapes(&other);
+        if other_ttl.is_empty() {
+            continue;
+        }
+        let Some(other_shapes) = compile_shapes(&other, &other_ttl) else {
+            return Ok(false);
+        };
+        for filepath in &files {
+            validate_document(filepath, &root, &other, &other_shapes, &mut tally);
+        }
     }
     Ok(report_validation(&tally, start))
 }
@@ -598,7 +616,7 @@ fn validate_document(
                 tally.failed.push(relpath.to_string_lossy().to_string());
                 eprintln!("  {} — {} violation(s):", relpath.display(), violations);
                 for result in report.results() {
-                    let msg = result.message().unwrap_or("(no message)");
+                    let msg = plain_values(result.message().unwrap_or("(no message)"));
                     // Name the PROPERTY: "MinCount(1) not satisfied" alone
                     // tells the author nothing about which field to fix
                     // (selkie's incident — three empty identity fields,
@@ -620,6 +638,35 @@ fn validate_document(
             tally.failed.push(filepath.display().to_string());
         }
     }
+}
+
+/// A SHACL message with its literals written as plain quoted values:
+/// `Literal{StringLiteral { lexical_form: "prop", lang: None }}` reads `"prop"`.
+fn plain_values(msg: &str) -> String {
+    let mut out = String::new();
+    let mut rest = msg;
+    while let Some(i) = rest.find("Literal{") {
+        out.push_str(&rest[..i]);
+        let tail = &rest[i..];
+        let value = tail.find("lexical_form: \"").and_then(|a| {
+            let v = &tail[a + 15..];
+            v.find('"').map(|b| &v[..b])
+        });
+        match (value, tail.find("}}")) {
+            (Some(v), Some(end)) => {
+                out.push('"');
+                out.push_str(v);
+                out.push('"');
+                rest = &tail[end + 2..];
+            }
+            _ => {
+                out.push_str(tail);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The property a SHACL path names. A property with an equivalent spelling
@@ -1121,6 +1168,13 @@ mod substrate_detect_tests {
     /// parallel threads and process env is shared, so separate tests that
     /// set/remove CLAUDE_CODE_SESSION_ID would race each other.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_literal_in_a_message_reads_as_a_plain_value() {
+        let m = r#"In constraint not satisfied. Expected one of: [Literal{StringLiteral { lexical_form: "holdable", lang: None }}, Literal{StringLiteral { lexical_form: "prop", lang: None }}]"#;
+        assert_eq!(super::plain_values(m), r#"In constraint not satisfied. Expected one of: ["holdable", "prop"]"#);
+        assert_eq!(super::plain_values("MinCount(1) not satisfied"), "MinCount(1) not satisfied");
+    }
 
     #[test]
     fn claude_session_model_guards_env_and_path_shaped_ids() {
