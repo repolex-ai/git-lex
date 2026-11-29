@@ -324,9 +324,30 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     if signer.is_some() {
         commit.arg("-S");
     }
+    let head = || {
+        Command::new("git").args(["rev-parse", "-q", "--verify", "HEAD"]).output().ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let head_before = head();
     let status = commit.status();
+    // git can make the commit and still exit with an error (seen 2026-11-23:
+    // "NOTHING WAS COMMITTED" printed, yet the commit was there with this
+    // message). What happened is decided by HEAD, not by the exit code: if
+    // HEAD moved, the save happened. The exit status is still printed, so
+    // the cause can be found the next time.
+    let committed_anyway = match &status {
+        Ok(s) if !s.success() => {
+            let moved = head().is_some_and(|h| Some(&h) != head_before.as_ref());
+            if moved {
+                eprintln!("note: git commit exited with {s}, but the commit was made (HEAD moved). Treating the save as done.");
+            }
+            moved
+        }
+        _ => false,
+    };
     match status {
-        Ok(s) if s.success() => {
+        Ok(s) if s.success() || committed_anyway => {
             // The reconciler teaching line (selkie's incident, link 4): save
             // RECONCILES the working tree into git + graph — additions,
             // edits, AND deletions — and derived state under .lex/ is not
@@ -376,7 +397,8 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
         _ => {
             // An agent that doesn't know the transaction failed will assume
             // success and move on — say it in the final line, loudly.
-            return Err(Failure::new([String::from("fatal: git commit failed — NOTHING WAS COMMITTED."), String::from("The gate output above names each blocking file and its fix; fix and save again.")].join("\n")));
+            let how = match &status { Ok(s) => format!(" ({s})"), Err(e) => format!(" ({e})") };
+            return Err(Failure::new([format!("fatal: git commit failed{how}: NOTHING WAS COMMITTED."), String::from("The gate output above names each blocking file and its fix; fix and save again.")].join("\n")));
         }
     }
     Ok(())
