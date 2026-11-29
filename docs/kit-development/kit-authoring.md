@@ -62,6 +62,13 @@ TTL.
   retired; write `install folders`.)
 - `init_prompts:` — variable names `git lex init` prompts the user for.
 
+### Check a kit before you release it
+
+`git lex kit-check` (from the kit's folder, or `git lex kit-check <folder>`)
+checks everything in "The shape every kit follows" and "Stored queries in a
+kit" that a machine can check, and says each problem in one sentence. It reads
+only. Run it before every push of a kit.
+
 ### The shape every kit follows
 
 Kits written at different times took different shapes. A new kit, or one

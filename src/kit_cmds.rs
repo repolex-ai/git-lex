@@ -494,12 +494,33 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
         })
         .collect();
     let dropped = git_lex::kit::remove_dropped_kit_files(&root, &kit_dirs);
-    if !dropped.is_empty() {
+    // A kit that renamed a file ships it under a new name in the same
+    // folder, usually with `<kit>-kit-` in front. Saying "removed" for those
+    // made m3rc think his journal skill was gone (2026-11-28), so a dropped
+    // file whose new name is there is reported as renamed.
+    let renamed_to = |old: &str| -> Option<String> {
+        let path = std::path::Path::new(old);
+        let stem = path.file_stem()?.to_string_lossy().to_string();
+        let folder = root.join(path.parent()?);
+        std::fs::read_dir(&folder).ok()?.flatten().find_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let (_, rest) = name.split_once("-kit-")?;
+            (rest == format!("{stem}.md")).then(|| path.parent().map(|p| p.join(&name).display().to_string()).unwrap_or(name.clone()))
+        })
+    };
+    let (renamed, removed): (Vec<_>, Vec<_>) = dropped.iter().map(|old| (old, renamed_to(old))).partition(|(_, new)| new.is_some());
+    if !renamed.is_empty() {
+        println!("Renamed {} kit file(s); the kit ships them under a new name now:", renamed.len());
+        for (old, new) in &renamed {
+            println!("  {old} → {}", new.as_deref().unwrap_or(""));
+        }
+    }
+    if !removed.is_empty() {
         println!(
             "Removed {} kit file(s) that no installed kit ships any more (the old copies are in git history):",
-            dropped.len()
+            removed.len()
         );
-        for path in &dropped {
+        for (path, _) in &removed {
             println!("  {path}");
         }
     }

@@ -18,6 +18,7 @@ mod hooks;
 mod init;
 mod shacl;
 mod kit_cmds;
+mod kit_check;
 mod create;
 mod save;
 mod query;
@@ -221,6 +222,18 @@ enum Commands {
         /// way, so the kits stay in step with the base kit they build on.
         kit: Option<String>,
     },
+    /// Check a kit's folder before it is released, and say what would go wrong
+    ///
+    /// Reads only. Checks that the ontology is at ontology/<kit>/<kit>.ttl and
+    /// only there, parses, and uses https://repolex.ai/ontology/<kit>/; that
+    /// every document the kit ships uses a class its ontology declares, is
+    /// named <kit>-kit-<name>.md and says kitManaged: true; that every Query
+    /// names its service; and that every stored-query id the kit mentions is
+    /// one it ships. Run it from the kit's folder, or name the folder.
+    KitCheck {
+        /// The kit's folder (default: the current folder)
+        folder: Option<String>,
+    },
     /// Add an optional kit to this repo
     ///
     /// The kit's `scope:` in kit.yml must
@@ -403,6 +416,7 @@ fn run(command: Commands) -> Outcome {
         }
         Commands::Nuke => cmd_nuke(),
         Commands::KitUpdate { kit } => kit_cmds::cmd_kit_update(kit),
+        Commands::KitCheck { folder } => kit_check::cmd_kit_check(folder),
         Commands::KitAdd { kit } => kit_cmds::cmd_kit_add(kit),
         Commands::KitRemove { kit, force } => kit_cmds::cmd_kit_remove(kit, force),
         Commands::Sync { rebuild } => cmd_sync(rebuild),

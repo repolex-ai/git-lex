@@ -17,6 +17,7 @@ page), and every subcommand answers `--help` too.
 | `git lex list [--json]` | List every document class the installed kits define. |
 | `git lex kit-add <kit>` | Add an optional kit (`scope: optional` in `kit.yml`). |
 | `git lex kit-update` | Refresh every installed kit (a kit named after it is accepted, and every kit is still refreshed: kits depend on the base kit, so they move together). Re-fetches, converges files, reconciles hooks, mirrors ontologies, and regenerates SHACL shapes and templates. |
+| `git lex kit-check [<folder>]` | Check a kit's folder before release: the ontology's place, parse and namespace; every shipped document's class, `<kit>-kit-` name and `kitManaged`; every Query's service; every stored-query id the kit mentions. Reads only; exits non-zero when it finds a problem. |
 | `git lex kit-remove <kit> [--force]` | Remove an optional kit (prompts before deleting content folders unless `--force`). |
 | `git lex nuke` | Remove git-lex from a repository: tells `gitlexd` to drop the soul, removes `.lex/`, cleans every git-lex line from `.gitignore`, sweeps leftovers, commits and pushes the removal. Preserves content files and Git history. |
 | `git lex soul session [--json]` | Inspect active session attestation, genesis SHA, verified substrate, and session hash. |
