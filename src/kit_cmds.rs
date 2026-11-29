@@ -362,18 +362,14 @@ pub(crate) fn collect_kits_for_update(root: &std::path::Path, target: Option<&st
             if matched.is_empty() {
                 return Err(Failure::new(format!("Kit '{}' is not installed in this repo. Use `git lex kit-add` first.", t)));
             }
-            // The base kit comes along with any kit named. Every kit builds on
-            // the git-lex ontology it ships, so a kit's new documents can use a
-            // property only a newer base declares (nug3, 2026-11-28: copia's
-            // queries carried `service` while his base sat at 0.23.0, and every
-            // save warned). It is one small fetch.
-            let mut matched = matched;
-            if let Some(base) = git_lex::installed_kit_specs(root).into_iter().find(|k| k == git_lex::BASE_KIT)
-                && !matched.contains(&base)
-            {
-                matched.insert(0, base);
-            }
-            Ok(matched)
+            // Naming a kit no longer narrows the fetch: every installed kit is
+            // refreshed. Kits depend on each other through the base kit's
+            // ontology, so refreshing one alone can leave another failing its
+            // rules (nug3, 2026-11-28: copia alone left the base at 0.23.0;
+            // base with copia then required `service` on the old soul kit's
+            // queries and blocked his save). A refresh takes seconds.
+            let _ = matched;
+            Ok(git_lex::installed_kit_specs(root))
         }
     }
 }
@@ -1369,13 +1365,12 @@ mod update_scope_tests {
         let rebuild = collect_kits_for_update(&root, None).unwrap();
         assert!(rebuild.len() >= 3, "expected base+soul+copia, got {:?}", rebuild);
 
-        // Narrowing to one kit narrows fetching to that kit and the base kit
-        // every kit builds on...
+        // Naming a kit refreshes every installed kit, so the kits stay in
+        // step with the base kit they all build on...
         let fetch = collect_kits_for_update(&root, Some("repolex-ai/git-lex-kit-copia")).unwrap();
-        assert_eq!(fetch, vec!["repolex-ai/git-lex-kit-base".to_string(), "repolex-ai/git-lex-kit-copia".to_string()], "fetch scope should narrow to the kit plus base");
-        // ...and naming the base kit fetches it once.
-        let base_only = collect_kits_for_update(&root, Some("repolex-ai/git-lex-kit-base")).unwrap();
-        assert_eq!(base_only, vec!["repolex-ai/git-lex-kit-base".to_string()]);
+        assert_eq!(fetch, rebuild, "naming one kit refreshes them all");
+        // ...and a kit that is not installed is still refused.
+        assert!(collect_kits_for_update(&root, Some("repolex-ai/git-lex-kit-nope")).is_err());
 
         // ...and the rebuild scope, taken the way cmd_kit_update takes it,
         // is unchanged and still covers every installed kit.

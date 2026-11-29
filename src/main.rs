@@ -217,8 +217,8 @@ enum Commands {
     /// differs is overwritten — no backup copies, the old bytes live in git
     /// history (`git log -p -- <file>`). `SOUL.md` is never overwritten.
     KitUpdate {
-        /// Kit to update (e.g., repolex-ai/git-lex-kit-squad). If omitted,
-        /// updates ALL installed kits (base + domain + optionals).
+        /// Accepted for old habits; every installed kit is refreshed either
+        /// way, so the kits stay in step with the base kit they build on.
         kit: Option<String>,
     },
     /// Add an optional kit to this repo

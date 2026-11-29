@@ -21,7 +21,7 @@ Git-lex supports three tiers of vocabulary scope:
 git lex init --kit soul      # Install a domain kit during repository setup
 git lex kit-add <kit>        # Layer an optional kit onto the repository
 git lex kit-update           # Refresh all installed kits to their latest versions
-git lex kit-update <kit>     # Fetch updates for a single kit (rebuilds shapes for all)
+git lex kit-update <kit>     # Same as above: every kit is refreshed, so they stay in step
 git lex kit-remove <kit>     # Remove an optional kit from the repository
 ```
 

@@ -604,9 +604,9 @@ fn validate_document(
                     // (selkie's incident — three empty identity fields,
                     // zero named). Local name is enough; the file line
                     // above scopes the kit.
-                    match result.path().and_then(|p| p.pred()) {
+                    match result.path().and_then(path_name) {
                         Some(pred) => {
-                            let local = pred.as_str().rsplit('/').next().unwrap_or(pred.as_str());
+                            let local = pred.rsplit('/').next().unwrap_or(pred.as_str());
                             eprintln!("    → {}: {}", local, msg);
                         }
                         None => eprintln!("    → {}", msg),
@@ -619,6 +619,19 @@ fn validate_document(
             tally.violations += 1;
             tally.failed.push(filepath.display().to_string());
         }
+    }
+}
+
+/// The property a SHACL path names. A property with an equivalent spelling
+/// in another ontology is checked through an alternative path (`git-lex:service`
+/// or `subtexture:service`); its first member is the name the author wrote
+/// (nug3, 2026-11-28: a missing `service` printed no property at all).
+fn path_name(path: &rudof_rdf::rdf_core::SHACLPath) -> Option<String> {
+    use rudof_rdf::rdf_core::SHACLPath;
+    match path {
+        SHACLPath::Predicate { pred } => Some(pred.as_str().to_string()),
+        SHACLPath::Alternative { paths } => paths.iter().find_map(path_name),
+        _ => None,
     }
 }
 

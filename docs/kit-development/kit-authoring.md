@@ -348,11 +348,12 @@ time.
 
 ## kit-update, End to End
 
-`git lex kit-update` refreshes every installed kit; `git lex kit-update <kit>`
-narrows only the *fetch*. **An argument may narrow what is fetched, never what
-is rebuilt** — derived artifacts are always regenerated for every installed
-kit, because the ontology mirror rewrite deletes every kit's generated shapes
-on every run.
+`git lex kit-update` refreshes every installed kit, and so does `git lex
+kit-update <kit>`: naming a kit no longer narrows anything (kits depend
+on the base kit's ontology, and refreshing one alone left souls failing
+the base kit's newer rules, 2026-11-28). Derived artifacts are always
+regenerated for every installed kit, because the ontology mirror rewrite
+deletes every kit's generated shapes on every run.
 
 One run does, in order:
 

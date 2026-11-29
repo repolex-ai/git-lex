@@ -16,7 +16,7 @@ page), and every subcommand answers `--help` too.
 | `git lex direct "SPARQL"\|<name> [--json]` | Query a fresh in-memory view of the working tree (unsaved edits included, no history, no `gitlexd` needed). Follows the shell's current directory. |
 | `git lex list [--json]` | List every document class the installed kits define. |
 | `git lex kit-add <kit>` | Add an optional kit (`scope: optional` in `kit.yml`). |
-| `git lex kit-update [<kit>]` | Refresh kits (no argument = all installed kits). Re-fetches, converges files, reconciles hooks, mirrors ontologies, and regenerates SHACL shapes and templates. |
+| `git lex kit-update` | Refresh every installed kit (a kit named after it is accepted, and every kit is still refreshed: kits depend on the base kit, so they move together). Re-fetches, converges files, reconciles hooks, mirrors ontologies, and regenerates SHACL shapes and templates. |
 | `git lex kit-remove <kit> [--force]` | Remove an optional kit (prompts before deleting content folders unless `--force`). |
 | `git lex nuke` | Remove git-lex from a repository: tells `gitlexd` to drop the soul, removes `.lex/`, cleans every git-lex line from `.gitignore`, sweeps leftovers, commits and pushes the removal. Preserves content files and Git history. |
 | `git lex soul session [--json]` | Inspect active session attestation, genesis SHA, verified substrate, and session hash. |
