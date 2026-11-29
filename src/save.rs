@@ -622,7 +622,7 @@ fn validate_document(
                 tally.failed.push(relpath.to_string_lossy().to_string());
                 eprintln!("  {} — {} violation(s):", relpath.display(), violations);
                 for result in report.results() {
-                    let msg = plain_values(result.message().unwrap_or("(no message)"));
+                    let msg = plain_counts(&plain_values(result.message().unwrap_or("(no message)")));
                     // Name the PROPERTY: "MinCount(1) not satisfied" alone
                     // tells the author nothing about which field to fix
                     // (selkie's incident — three empty identity fields,
@@ -673,6 +673,28 @@ fn plain_values(msg: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// A qualified count in plain words. The validator says
+/// `QualifiedValueShape: only 0 nodes conform to shape
+/// urn:git-lex:a-reference-to:Outfit:rule-3, which is less than minCount: 1.
+/// Focus node: <...>`; the author needs `names 0 Outfit; at least 1 is
+/// needed` (th34, 2026-11-28).
+fn plain_counts(msg: &str) -> String {
+    let marker = format!("shape {}", crate::shacl::REFERENCE_SHAPE);
+    let Some(i) = msg.find(&marker) else { return msg.to_string() };
+    let kind_start = i + marker.len();
+    let Some(kind_len) = msg[kind_start..].find([':', ',', '>', ' ']) else { return msg.to_string() };
+    let kind = &msg[kind_start..kind_start + kind_len];
+    let found = msg[..i].split_whitespace().filter_map(|w| w.parse::<usize>().ok()).next_back();
+    let number_after = |key: &str| {
+        msg.find(key).and_then(|k| msg[k + key.len()..].trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse::<usize>().ok())
+    };
+    match (found, number_after("minCount:"), number_after("maxCount:")) {
+        (Some(n), Some(min), _) => format!("names {n} {kind}; at least {min} is needed"),
+        (Some(n), _, Some(max)) => format!("names {n} {kind}; at most {max} is allowed"),
+        _ => msg.to_string(),
+    }
 }
 
 /// The property a SHACL path names. A property with an equivalent spelling
@@ -1174,6 +1196,15 @@ mod substrate_detect_tests {
     /// parallel threads and process env is shared, so separate tests that
     /// set/remove CLAUDE_CODE_SESSION_ID would race each other.
     static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_qualified_count_reads_as_plain_words() {
+        let low = "QualifiedValueShape: only 0 nodes conform to shape urn:git-lex:a-reference-to:Outfit:rule-3, which is less than minCount: 1. Focus node: <https://x/y.md>";
+        assert_eq!(super::plain_counts(low), "names 0 Outfit; at least 1 is needed");
+        let high = "QualifiedValueShape: 3 nodes conform to shape urn:git-lex:a-reference-to:Place:rule-1, which is greater than maxCount: 1. Focus node: <https://x/y.md>";
+        assert_eq!(super::plain_counts(high), "names 3 Place; at most 1 is allowed");
+        assert_eq!(super::plain_counts("MinCount(1) not satisfied"), "MinCount(1) not satisfied");
+    }
 
     #[test]
     fn a_literal_in_a_message_reads_as_a_plain_value() {

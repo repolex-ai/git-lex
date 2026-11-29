@@ -294,8 +294,81 @@ fn generate_shapes_from_store(
     for class_iri in &classes {
         write_class_shape(&mut shacl, store, class_iri, &f, &sp);
     }
+    name_qualified_rules(&mut shacl);
+    define_reference_shapes(&mut shacl);
 
     Some(shacl)
+}
+
+/// The name prefix of the shapes a qualified restriction counts against:
+/// `<urn:git-lex:a-reference-to:Place>` matches a reference to a Place.
+pub(crate) const REFERENCE_SHAPE: &str = "urn:git-lex:a-reference-to:";
+
+/// Give every qualified property rule a name that ends in the class it counts
+/// (`urn:git-lex:a-reference-to:Outfit:rule-3`). A validator reports a failed
+/// qualified count by the PROPERTY rule's id; a blank node there told nobody
+/// whether the Place or the Outfit was missing (th34, 2026-11-28). The rule's
+/// body moves to the end of the file under that name; nothing else changes.
+fn name_qualified_rules(shacl: &mut String) {
+    let open = "    sh:property [\n";
+    let close = "\n    ]";
+    let marker = format!("<{REFERENCE_SHAPE}");
+    let mut out = String::new();
+    let mut defs = String::new();
+    let mut rest = shacl.as_str();
+    let mut n = 0;
+    while let Some(i) = rest.find(open) {
+        let after = &rest[i + open.len()..];
+        let Some(end) = after.find(close) else { break };
+        let body = &after[..end];
+        let kind = body.find(&marker).and_then(|k| {
+            let from = &body[k + marker.len()..];
+            from.find('>').map(|e| &from[..e])
+        });
+        match kind {
+            Some(kind) => {
+                n += 1;
+                let name = format!("{REFERENCE_SHAPE}{kind}:rule-{n}");
+                out.push_str(&rest[..i]);
+                out.push_str(&format!("    sh:property <{name}>"));
+                defs.push_str(&format!("<{name}>\n{} .\n", body.trim_end().trim_end_matches(';').trim_end()));
+                rest = &after[end + close.len()..];
+            }
+            None => {
+                out.push_str(&rest[..i + open.len()]);
+                rest = after;
+            }
+        }
+    }
+    out.push_str(rest);
+    if !defs.is_empty() {
+        out.push_str("\n# The qualified rules, named for the class each one counts.\n");
+        out.push_str(&defs);
+    }
+    *shacl = out;
+}
+
+/// Define, once each, every named reference shape the class shapes use.
+fn define_reference_shapes(shacl: &mut String) {
+    let mut kinds: Vec<String> = Vec::new();
+    let mut rest = shacl.as_str();
+    let open = format!("<{REFERENCE_SHAPE}");
+    while let Some(i) = rest.find(&open) {
+        let after = &rest[i + open.len()..];
+        let Some(end) = after.find('>') else { break };
+        let kind = after[..end].to_string();
+        if !kind.contains(':') && !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+        rest = &after[end..];
+    }
+    if kinds.is_empty() {
+        return;
+    }
+    shacl.push_str("\n# What a qualified restriction counts: a reference to one class.\n");
+    for kind in kinds {
+        shacl.push_str(&format!("<{REFERENCE_SHAPE}{kind}> sh:pattern \"/{kind}/\" .\n"));
+    }
 }
 
 /// The local name of an IRI: its last path segment.
@@ -958,9 +1031,11 @@ fn write_qualified_shape(
     // Existence checking cannot run at the save gate today for the same
     // reason sh:class cannot: the graph holds one document. It arrives
     // with the same flip.
-    shacl.push_str("        sh:qualifiedValueShape [ sh:pattern \"/");
-    shacl.push_str(&on_local);
-    shacl.push_str("/\" ] ;\n");
+    // The inner shape has a NAME, not a blank node: a validator reports the
+    // shape a qualified count failed against, and `_:a0359a2...` told nobody
+    // whether the Place or the Outfit was missing (th34, 2026-11-28). The
+    // named shapes are defined once at the end of the file.
+    shacl.push_str(&format!("        sh:qualifiedValueShape <{}{}> ;\n", REFERENCE_SHAPE, on_local));
     shacl.push_str(&format!("        sh:qualifiedMinCount {} ;\n", qr.min));
     if qr.exact {
         shacl.push_str(&format!("        sh:qualifiedMaxCount {} ;\n", qr.min));
@@ -1149,9 +1224,9 @@ t:takeName a owl:DatatypeProperty ; rdfs:domain t:ScenarioTake ; rdfs:range <htt
         let out = shapes_for(ttl);
 
         // The pattern is DERIVED from owl:onClass — the author writes no regex.
-        assert!(out.contains(r#"sh:qualifiedValueShape [ sh:pattern "/Place/" ]"#),
+        assert!(out.contains(r#"sh:qualifiedValueShape <urn:git-lex:a-reference-to:Place>"#) && out.contains(r#"<urn:git-lex:a-reference-to:Place> sh:pattern "/Place/" ."#),
             "Place restriction must become a qualified pattern shape:\n{out}");
-        assert!(out.contains(r#"sh:qualifiedValueShape [ sh:pattern "/Being/" ]"#),
+        assert!(out.contains(r#"sh:qualifiedValueShape <urn:git-lex:a-reference-to:Being>"#),
             "Being restriction must become a qualified pattern shape:\n{out}");
 
         // Exact cardinality gets a MAX too; min-only does not.
