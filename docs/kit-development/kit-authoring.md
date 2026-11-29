@@ -41,7 +41,7 @@ The ontology path is a pinned contract: a kit ships
 `ontology/<kit>/<kit>.ttl` and it lands at `.lex/ontology/<kit>/<kit>.ttl`,
 where downstream consumers may rely on it by that path alone. (An older
 `scaffold/` layer installing to the repo root is still accepted for
-pre-migration kits.)
+pre-migration kits; see "The shape every kit follows" below.)
 
 The kit's **short name** comes from the repo name: `git-lex-kit-soul` → `soul`.
 Its SPARQL prefix and namespace come from the prefix declaration in its own
@@ -53,9 +53,45 @@ TTL.
   `kit-add` only accepts `optional`; base and domain kits install via
   `git lex init`.
 - `folder base:` — the repo-root folder that holds the kit's class folders
-  (e.g. `Soul`). Without it, class folders land at the repo root and the
-  folder audit is skipped.
+  (e.g. `Soul`). Without it, class folders land at the repo root (`Query/`,
+  not `Canon/Query/`) and the folder audit is skipped. **Every kit should set
+  it.**
+- `install folders: true` — make the kit's class folders at init. A folder is
+  made only for a class the ontology marks `git-lex:foldered true`; the switch
+  alone makes none. (The older key `createTypeFolders` is still read but
+  retired; write `install folders`.)
 - `init_prompts:` — variable names `git lex init` prompts the user for.
+
+### The shape every kit follows
+
+Kits written at different times took different shapes. A new kit, or one
+being brought up to date, follows this one:
+
+- **Layout:** `ontology/<kit>/<kit>.ttl`, `content/`, `harness/`, `www/`.
+  `scaffold/` is the pre-migration layer: it still installs, so an old kit can
+  add `content/` beside it, but put nothing new in `scaffold/`.
+- **Namespace:** `https://repolex.ai/ontology/<kit>/`. A query has to write
+  the same namespace in its `PREFIX`, and nothing checks it: a wrong one
+  returns no rows, with no error. (Canon still uses the older
+  `https://repolex.ai/ontology/kit/canon/`.)
+- **Classes** subclass `git-lex:Thing` (prefix `git-lex:`,
+  `https://repolex.ai/ontology/git-lex/`), and are marked `git-lex:foldered
+  true` when documents of the class live in a folder.
+- **A Query class**, under both `git-lex:Query` and `git-lex:Thing` (see
+  [Stored queries in a kit](#stored-queries-in-a-kit)).
+- **Frontmatter keys** are `<kit>.<Class>.<property>`, with the class written
+  exactly as in the ontology: `canon.Query.service`, `soul.Journal.soulDay`.
+- **Authoring guidance is not inherited.** A class that carries its own
+  `git-lex:authoringGuidance` shows that text, and only that text, when
+  someone creates a document. When the guidance on a parent class changes
+  (as `git-lex:Query`'s did for `service`), every kit's copy has to change
+  with it.
+- **Versions** are written in `owl:versionInfo`, with the change written at
+  the top of the file. There is no rule yet for what earns a minor or a patch
+  number.
+- **When a command a kit's skills use changes**, sweep the kit's skills and
+  README for it. `git lex query` changing to stored queries only broke two
+  kits' skills this way.
 
 ## File Ownership: What kit-update Does to Your Files
 
