@@ -2099,13 +2099,22 @@ const ENGINE_IGNORE: &[EngineIgnore] = &[
 /// `.git/lex/`, never loose in `.lex/`, so there is nothing to gate on.
 const LEX_POCKET_IGNORE: &str = ".lex/_ignore/";
 
+/// Any folder named `_ignore`, at any depth: every engine's pocket.
+const ANY_POCKET_IGNORE: &str = "_ignore/";
+
 /// The ignore entries to emit for this repo's ACTUAL layout: git-lex's own
 /// pocket first, then each engine at whole-dir or narrow pocket form per the
 /// gate above. Stray files outside a pocket after a flip are committable by
 /// law and surface LOUD in git status — gating on dir-emptiness instead of
 /// the known list would hide them forever (dedup-hides-errors disease).
 fn engine_ignore_entries(root: &Path) -> Vec<String> {
-    let mut entries = vec![LEX_POCKET_IGNORE.to_string()];
+    // Every machine-local store lives in a folder named `_ignore` (the
+    // pocket law). One pattern line covers them all, at any depth, so a new
+    // engine's pocket is ignored the day it appears, with no list to update
+    // (Punctum's store was committed in nine souls because the list below
+    // had no line for it, 2026-11-28). The named lines stay for readers and
+    // for engines whose stores are not yet in a pocket.
+    let mut entries = vec![ANY_POCKET_IGNORE.to_string(), LEX_POCKET_IGNORE.to_string()];
     for e in ENGINE_IGNORE {
         let flipped = match e.legacy {
             None => false,

@@ -263,6 +263,12 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
         }
     }
 
+    // The managed .gitignore block is made current before anything is
+    // staged, so a machine-local store is never swept in because the soul
+    // has not run kit-update since the store appeared (Punctum's store was
+    // committed in nine souls this way, 2026-11-28).
+    git_lex::kit::ensure_engine_gitignore(&root);
+
     // Add everything, commit; the pre-commit hook handles extract + validate
     // (NOT sync — the store is updated separately by `git lex sync`)
     let status = Command::new("git")
