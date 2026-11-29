@@ -389,7 +389,11 @@ pub(crate) fn cmd_create(
         }
         println!();
         println!("Next:");
-        println!("  1. Edit {}: fill in the required fields above, then write the body.", display_path);
+        if empty_required.is_empty() {
+            println!("  1. Edit {}: fill in the fields you need, then write the body.", display_path);
+        } else {
+            println!("  1. Edit {}: fill in the required fields above, then write the body.", display_path);
+        }
         println!("  2. Save it: git lex save \"<one line saying what this document is>\"");
         println!();
         println!("Saving is part of creating a document, so it needs nobody's go-ahead.");
