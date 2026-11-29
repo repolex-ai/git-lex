@@ -530,11 +530,19 @@ pub fn remote_kit_sha(kit_spec: &str) -> Option<String> {
 ///
 /// Returns true on success (and if at least one file was extracted).
 pub fn fetch_kit_from_github(kit_spec: &str, target_dir: &std::path::Path) -> crate::Outcome<bool> {
+    fetch_kit_at(kit_spec, target_dir, None)
+}
+
+/// Fetch a kit at one exact commit when it is known. An archive of `main`
+/// can come back stale for a short while after a push (GitHub caches it), so
+/// kit-update recorded the new commit id over the old files (2026-11-29: a
+/// removed hook stayed installed). Fetching by id gives exactly that commit.
+pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&str>) -> crate::Outcome<bool> {
     let (org, repo, _) = resolve_kit_spec(kit_spec);
-    let url = format!(
-        "https://github.com/{}/{}/archive/refs/heads/main.tar.gz",
-        org, repo
-    );
+    let url = match sha {
+        Some(sha) => format!("https://github.com/{}/{}/archive/{}.tar.gz", org, repo, sha),
+        None => format!("https://github.com/{}/{}/archive/refs/heads/main.tar.gz", org, repo),
+    };
 
     // Extract the tarball directly into target_dir using --strip-components=1
     // to drop the top-level "git-lex-kit-{name}-main/" directory. Extracting

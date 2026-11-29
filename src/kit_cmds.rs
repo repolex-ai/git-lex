@@ -13,7 +13,7 @@ use git_lex::{find_git_root, resolve_kit_spec};
 
 use crate::harness;
 use crate::hooks;
-use git_lex::kit::{append_optional_kit, fetch_and_validate_optional_kit, fetch_kit_from_github,
+use git_lex::kit::{append_optional_kit, fetch_and_validate_optional_kit,
                  installed_kit_sha, record_kit_sha, remote_kit_sha, short_sha,
                  install_scaffold_files_from_skip_existing, kit_config_str,
                  read_repo_yml_optional_kits, remove_kit_install_dir, remove_optional_kit,
@@ -31,7 +31,7 @@ use git_lex::{require_git_root, BASE_KIT};
 /// Fetch a single kit into its install dir. Caller decides whether to
 /// remove-and-replace (cleanest for update) or skip-if-present.
 /// Returns true on success.
-fn fetch_kit_for_update(kit_spec: &str) -> Outcome<bool> {
+fn fetch_kit_for_update(kit_spec: &str, sha: Option<&str>) -> Outcome<bool> {
     let root = match find_git_root() {
         Some(r) => r,
         None => return Ok(false),
@@ -42,7 +42,7 @@ fn fetch_kit_for_update(kit_spec: &str) -> Outcome<bool> {
     if fs::create_dir_all(&kit_dir).is_err() {
         return Ok(false);
     }
-    fetch_kit_from_github(kit_spec, &kit_dir)
+    git_lex::kit::fetch_kit_at(kit_spec, &kit_dir, sha)
 }
 
 /// Regenerate the derived artifacts of every installed kit (the list is
@@ -429,7 +429,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
         let remote = remote_kit_sha(spec);
 
         println!("Updating kit '{}/{}' from GitHub...", org, repo);
-        if !fetch_kit_for_update(spec)? {
+        if !fetch_kit_for_update(spec, remote.as_deref())? {
             return Err(Failure::new([format!("Failed to fetch kit '{}' from GitHub.", spec), format!("Check network access to https://github.com/{}/{}", org, repo)].join("\n")));
         }
 
