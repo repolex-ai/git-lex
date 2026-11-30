@@ -545,7 +545,7 @@ mod tests {
 
     #[test]
     fn a_query_document_declares_its_parameters_in_frontmatter() {
-        let fm = "type: Query\ncopia.Query.parameter:\n  - \"being=sylkie\"\n  - \"set\"\n";
+        let fm = "copia.Query.parameter:\n  - \"being=sylkie\"\n  - \"set\"\n";
         assert_eq!(declared(Some(fm)).unwrap(), vec![p("being", Some("sylkie")), p("set", None)]);
         assert_eq!(declared(Some("soul.Query.parameter: \"n=5\"\n")).unwrap(), vec![p("n", Some("5"))]);
         let kinds = "a.Query.parameter:\n  - \"count:integer=10\"\n  - \"since:date\"\n  - \"doc:iri=<soul/Query/recent>\"\n";
@@ -559,7 +559,7 @@ mod tests {
         );
         assert!(declared(Some("a.Query.parameter: \"n:number\"\n")).unwrap_err().contains("The kinds are: string, integer"));
         assert!(declared(Some("a.Query.parameter: \"n:integer=ten\"\n")).unwrap_err().contains("the default is wrong"));
-        assert_eq!(declared(Some("type: Query\n")).unwrap(), vec![]);
+        assert_eq!(declared(Some("soul.Query.title: \"x\"\n")).unwrap(), vec![]);
         assert_eq!(declared(None).unwrap(), vec![]);
         assert!(declared(Some("a.Query.parameter:\n  - \"x\"\n  - \"x=1\"\n")).unwrap_err().contains("twice"));
         assert!(declared(Some("a.Query.parameter: \"two words\"\n")).unwrap_err().contains("letters, digits"));

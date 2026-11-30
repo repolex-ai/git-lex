@@ -301,7 +301,7 @@ mod tests {
     }
 
     fn doc(sparql: &str) -> String {
-        format!("---\ntype: Query\nsoul.Query.id: <soul/Query/x>\n---\n\n# A query\n\nProse.\n\n```sparql\n{sparql}\n```\n\n```\nnot this one\n```\n")
+        format!("---\nsoul.Query.id: <soul/Query/x>\n---\n\n# A query\n\nProse.\n\n```sparql\n{sparql}\n```\n\n```\nnot this one\n```\n")
     }
 
     #[test]
@@ -344,7 +344,7 @@ mod tests {
         assert!(parse_id(&root, "soul/Query/recent").unwrap_err().contains("'<soul/Query/soul-kit-recent>'"));
         assert_eq!(names(&root), vec!["<copia/Query/recent>", "<soul/Query/recent>"]);
 
-        std::fs::write(root.join("Soul/Query/empty.md"), "---\ntype: Query\n---\n\njust words\n").unwrap();
+        std::fs::write(root.join("Soul/Query/empty.md"), "---\nsoul.Query.id: <soul/Query/empty>\n---\n\njust words\n").unwrap();
         assert_eq!(find(&root, "<soul/Query/empty>"), Found::NoBlock("Soul/Query/empty.md".into()));
         let _ = std::fs::remove_dir_all(&root);
     }

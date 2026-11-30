@@ -244,12 +244,6 @@ pub(crate) fn cmd_create(
     let mut fm = String::new();
     fm.push_str("---\n");
 
-    // `type:` — emitted first so partial-read parsers get the canonical
-    // type from a top-of-file scan (locked by tr1p 2026-06-18). Chain:
-    // `rdfs:label` → local-name; always produces a string, always safe.
-    let type_label = ontology::get_class_type_label(&kit, &class_name);
-    fm.push_str(&format!("type: {}\n", type_label));
-
     // The list form, stated once at the top (#101). `create` builds its own
     // frontmatter rather than copying __ClassName.md, so the worked example
     // that lands in the template never reaches the document an agent
