@@ -28,7 +28,97 @@ use crate::BASE_KIT;
 // Kit ontologies are fetched from GitHub at init time — no embedded fallback.
 
 
-pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Option<String>, store: Option<String>) -> Outcome {
+/// What `git lex init` was given on its command line.
+pub(crate) struct InitArgs {
+    pub directory: Option<String>,
+    pub kit: Option<String>,
+    pub org: Option<String>,
+    pub store: Option<String>,
+    pub agent_name: Option<String>,
+    pub yes: bool,
+    pub json: bool,
+}
+
+/// What init set up, for the one JSON object `--json` prints.
+struct Report {
+    path: String,
+    org: String,
+    store: String,
+    kit: String,
+    kits: Vec<String>,
+    is_soul: bool,
+    address: String,
+}
+
+/// With `--json`, standard output carries one JSON object and nothing else:
+/// every other line init and the commands it runs would print there goes to
+/// standard error. The object is `{ok, path, org, store, kit, kits, isSoul,
+/// address}`, or `{ok: false, message}` when init fails.
+pub(crate) fn cmd_init(args: InitArgs) -> Outcome {
+    if !args.json {
+        return run_init(args).map(|_| ());
+    }
+    let mut out = json_only_stdout();
+    let result = run_init(args);
+    let line = match &result {
+        Ok(r) => serde_json::json!({
+            "ok": true, "path": r.path, "org": r.org, "store": r.store,
+            "kit": r.kit, "kits": r.kits, "isSoul": r.is_soul, "address": r.address,
+        }),
+        Err(f) => serde_json::json!({"ok": false, "message": f.message}),
+    };
+    use std::io::Write;
+    let _ = writeln!(out, "{line}");
+    result.map(|_| ())
+}
+
+/// Point standard output at standard error and hand back the real standard
+/// output, so that only what is written to the returned file reaches it.
+#[cfg(unix)]
+fn json_only_stdout() -> Box<dyn std::io::Write> {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    let _ = std::io::stdout().flush();
+    // SAFETY: 1 and 2 are this process's own open descriptors; `dup` hands
+    // back a new one that the File then owns alone.
+    let saved = unsafe { libc::dup(1) };
+    if saved < 0 || unsafe { libc::dup2(2, 1) } < 0 {
+        return Box::new(std::io::stdout());
+    }
+    Box::new(unsafe { std::fs::File::from_raw_fd(saved) })
+}
+
+/// Where descriptors cannot be swapped, the object is the last line of
+/// standard output.
+#[cfg(not(unix))]
+fn json_only_stdout() -> Box<dyn std::io::Write> {
+    Box::new(std::io::stdout())
+}
+
+/// A yes-or-no question. `--yes` answers yes. With no keyboard attached,
+/// `otherwise` is the answer; `None` there means init must not guess.
+fn confirm(question: &str, default_yes: bool, yes: bool, otherwise: Option<bool>) -> Result<bool, Failure> {
+    use std::io::IsTerminal;
+    if yes {
+        return Ok(true);
+    }
+    if !std::io::stdin().is_terminal() {
+        return otherwise.ok_or_else(|| {
+            Failure::new(format!("fatal: init needs an answer to {question:?} and there is no keyboard to ask at. Pass --yes to go ahead."))
+        });
+    }
+    eprint!("{question} {} ", if default_yes { "[Y/n]" } else { "[y/N]" });
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input).unwrap_or_default();
+    Ok(match input.trim().to_lowercase().as_str() {
+        "" => default_yes,
+        "y" | "yes" => true,
+        _ => false,
+    })
+}
+
+fn run_init(args: InitArgs) -> Outcome<Report> {
+    let InitArgs { directory, kit, org, store, agent_name, yes, .. } = args;
     // A name that cannot be used is refused before anything is created.
     let for_soul = resolve_kit_spec(kit.as_deref().unwrap_or(BASE_KIT)).2 == "soul";
     check_given_names(org.as_deref(), store.as_deref(), for_soul)?;
@@ -48,20 +138,14 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Opti
         Some(r) => r,
         None => {
             let cwd = std::env::current_dir().expect("failed to get current directory");
-            eprint!("Not a git repository. Initialize one in {}? [Y/n] ", cwd.display());
-            let mut input = String::new();
-            std::io::stdin().read_line(&mut input).unwrap_or_default();
-            let input = input.trim().to_lowercase();
-            if input.is_empty() || input == "y" || input == "yes" {
-                let status = Command::new("git").args(["init"]).status();
-                match status {
-                    Ok(s) if s.success() => { println!(); }
-                    _ => return Err(Failure::new("fatal: failed to initialize git repository")),
-                }
-                cwd
-            } else {
+            if !confirm(&format!("Not a git repository. Initialize one in {}?", cwd.display()), true, yes, Some(true))? {
                 return Err(Failure::new("Aborted."));
             }
+            match Command::new("git").args(["init"]).status() {
+                Ok(s) if s.success() => println!(),
+                _ => return Err(Failure::new("fatal: failed to initialize git repository")),
+            }
+            cwd
         }
     };
 
@@ -85,19 +169,14 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Opti
     if lex_dir.exists() {
         carryover = read_repo_yml_fields(&lex_dir.join("repo.yml"));
 
-        eprint!(
+        eprintln!(
             "This repo is already initialized at {}.\n\
              Re-initializing will refresh the kit and ontology files and overwrite scaffold files.\n\
-             Extractions and repo.yml fields are preserved.\n\
-             Continue? [y/N] ",
+             Extractions and repo.yml fields are preserved.",
             lex_dir.display()
         );
-        let mut input = String::new();
-        std::io::stdin().read_line(&mut input).unwrap_or_default();
-        let input = input.trim().to_lowercase();
-        if input != "y" && input != "yes" {
-            println!("Aborted.");
-            return Ok(());
+        if !confirm("Continue?", false, yes, None)? {
+            return Err(Failure::new("Aborted."));
         }
 
         // Auto-commit any uncommitted work before the destructive step.
@@ -252,7 +331,21 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Opti
     //      from the variable map). Skip if destination exists (default);
     //      under --force, prompt to overwrite with clear warning. No backup
     //      files — git history is the safety net.
+    // Say which store this is: the two names every address is built from.
+    let (store_org, store_name) = name_the_store(&root, org.as_deref(), store.as_deref(), yes)?;
+
     {
+        // The agent's name, when the kit asks for one, is answered here so
+        // that the question shows a suggested answer and a flag can give it.
+        if git_lex::kit::kit_config_init_prompts(kit_name).iter().any(|p| p == "agent_name")
+            && !carryover.contains_key("agent_name")
+        {
+            let name = match agent_name {
+                Some(given) if !given.trim().is_empty() => given.trim().to_string(),
+                _ => ask("Agent name", Some(&store_name), "--agent-name", |s| !s.trim().is_empty(), "not empty", yes)?,
+            };
+            carryover.insert("agent_name".to_string(), name);
+        }
         let vars = collect_init_variables(kit_name, &carryover);
 
         // Persist collected variables into repo.yml (one line per var, append
@@ -303,9 +396,6 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Opti
         )?;
     }
 
-    // Say which store this is: the two names every address is built from.
-    name_the_store(&root, org.as_deref(), store.as_deref())?;
-
     // Print summary
     println!("Initialized .lex/ in {}", root.display());
     println!();
@@ -340,11 +430,19 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Opti
     let was_empty = ensure_first_commit();
     bind_new_soul(&root);
     record_identity(&root, &repo_yml_path)?;
-    commit_setup_and_content(was_empty);
+    commit_setup_and_content(was_empty, yes)?;
 
     // Register this repo in the machine-level registry (~/.lex/repos)
     registry_add(&root);
-    Ok(())
+    Ok(Report {
+        path: root.display().to_string(),
+        address: git_lex::store_root_at(&root),
+        kits: git_lex::installed_kit_specs(&root).iter().map(|spec| resolve_kit_spec(spec).2).collect(),
+        is_soul: git_lex::soul_md::soul_kit_installed(&root),
+        org: store_org,
+        store: store_name,
+        kit: kit_short,
+    })
 }
 
 // ─── init steps (extracted from cmd_init — review #12: the 582-line
@@ -392,7 +490,7 @@ fn fetch_kits(lex_dir: &std::path::Path, kit_name: &str, kit_spec: &str, org: &s
 /// `local`; the store's is the folder name when that is usable as one.
 /// Nothing here is read from the folder a repo sits in: the names are
 /// whatever was given, and a repo keeps them wherever it is moved.
-fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Option<&str>) -> Outcome {
+fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Option<&str>, yes: bool) -> Outcome<(String, String)> {
     use git_lex::identity::valid_username;
 
     let is_soul = git_lex::soul_md::soul_kit_installed(root);
@@ -404,7 +502,7 @@ fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Op
         Some(given) => given.to_string(),
         None => match held.squad.filter(|s| valid_username(s)) {
             Some(kept) => kept,
-            None => ask("Org (a group of stores)", Some("local"), "--org", valid_username, ORG_RULE)?,
+            None => ask("Org (a group of stores)", Some("local"), "--org", valid_username, ORG_RULE, yes)?,
         },
     };
 
@@ -424,7 +522,7 @@ fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Op
             Some(kept) => kept,
             None => {
                 let suggested = suggested_store_name(root, is_soul).filter(|s| store_ok(s));
-                ask("Store name", suggested.as_deref(), "--store", store_ok, store_rule)?
+                ask("Store name", suggested.as_deref(), "--store", store_ok, store_rule, yes)?
             }
         },
     };
@@ -435,7 +533,7 @@ fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Op
     git_lex::soul_md::write_store_names(root, &org, &store)
         .map_err(|e| Failure::new(format!("fatal: could not write the store's names to .lex/repo.yml: {e}")))?;
     println!("This folder is the store {org}/{store}.");
-    Ok(())
+    Ok((org, store))
 }
 
 const ORG_RULE: &str = "one word of lowercase letters and digits, with at least one letter from g to z";
@@ -487,11 +585,12 @@ fn suggested_store_name(root: &std::path::Path, is_soul: bool) -> Option<String>
 }
 
 /// Ask one question at the keyboard, showing the suggested answer, until
-/// the answer is usable. With no keyboard attached the suggested answer is
-/// taken; with none to take, init stops and names the flag to pass.
-fn ask(label: &str, suggested: Option<&str>, flag: &str, usable: fn(&str) -> bool, rule: &str) -> Result<String, Failure> {
+/// the answer is usable. Under `--yes`, and with no keyboard attached, the
+/// suggested answer is taken; with none to take, init stops and names the
+/// flag to pass.
+fn ask(label: &str, suggested: Option<&str>, flag: &str, usable: fn(&str) -> bool, rule: &str, yes: bool) -> Result<String, Failure> {
     use std::io::IsTerminal;
-    if !std::io::stdin().is_terminal() {
+    if yes || !std::io::stdin().is_terminal() {
         return suggested.map(String::from).ok_or_else(|| {
             Failure::new(format!("fatal: no answer for {label:?} and no keyboard to ask at. Pass {flag} <name>: {rule}."))
         });
@@ -704,7 +803,7 @@ fn ensure_first_commit() -> bool {
 
 /// init step: commit the .lex/ setup files, then (brand-new repos only)
 /// offer to commit pre-existing content.
-fn commit_setup_and_content(was_empty: bool) {
+fn commit_setup_and_content(was_empty: bool, yes: bool) -> Outcome {
     let has_commits = !was_empty;
 
     let _ = Command::new("git").args(["add", ".lex/"]).status();
@@ -717,23 +816,18 @@ fn commit_setup_and_content(was_empty: bool) {
     if !has_commits {
         let untracked = Command::new("git").args(["status", "--porcelain"]).output().ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
-        if !untracked.is_empty() {
-            eprint!("Commit existing files to the repository? [Y/n] ");
-            let mut input = String::new();
-            std::io::stdin().read_line(&mut input).unwrap_or_default();
-            let input = input.trim().to_lowercase();
-            if input.is_empty() || input == "y" || input == "yes" {
-                let _ = Command::new("git").args(["add", "."]).status();
-                let committed = git_lex::identity::git_commit(git_lex::identity::session_signer().as_ref()).args(["-m", "Initial content"]).status()
-                    .map(|s| s.success()).unwrap_or(false);
-                if committed {
-                    println!("Committed existing content.");
-                } else {
-                    eprintln!("warning: initial content commit failed — see git output above");
-                }
+        if !untracked.is_empty() && confirm("Commit existing files to the repository?", true, yes, Some(true))? {
+            let _ = Command::new("git").args(["add", "."]).status();
+            let committed = git_lex::identity::git_commit(git_lex::identity::session_signer().as_ref()).args(["-m", "Initial content"]).status()
+                .map(|s| s.success()).unwrap_or(false);
+            if committed {
+                println!("Committed existing content.");
+            } else {
+                eprintln!("warning: initial content commit failed — see git output above");
             }
         }
     }
+    Ok(())
 }
 
 /// init step: give a soul repo its key and list the public half on this
