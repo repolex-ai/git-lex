@@ -361,7 +361,7 @@ fn kit_shipped_deploy_names(
 /// (ignored counts as untracked — an ignored file is just as unrecoverable
 /// after deletion)? Only a fully-tracked target may be auto-pruned: its
 /// bytes live in git history, so the prune is a convergence, not a loss.
-fn fully_tracked(root: &Path, path: &Path) -> bool {
+pub(super) fn fully_tracked(root: &Path, path: &Path) -> bool {
     let rel = match path.strip_prefix(root) {
         Ok(r) => r.to_string_lossy().to_string(),
         Err(_) => return false,
