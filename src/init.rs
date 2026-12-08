@@ -28,7 +28,11 @@ use crate::BASE_KIT;
 // Kit ontologies are fetched from GitHub at init time — no embedded fallback.
 
 
-pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>) -> Outcome {
+pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>, org: Option<String>, store: Option<String>) -> Outcome {
+    // A name that cannot be used is refused before anything is created.
+    let for_soul = resolve_kit_spec(kit.as_deref().unwrap_or(BASE_KIT)).2 == "soul";
+    check_given_names(org.as_deref(), store.as_deref(), for_soul)?;
+
     // Follow git convention: `git lex init [<directory>]`
     // If a directory is given, cd into it (creating it if necessary).
     if let Some(ref dir) = directory {
@@ -65,8 +69,8 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>) -> Outcom
     // installed alongside base (not instead of it). The kit_spec in repo.yml
     // records the domain kit; base is implicit and always present.
     let kit_name = kit.as_deref().unwrap_or(BASE_KIT);
-    let (org, repo, kit_short) = resolve_kit_spec(kit_name);
-    let kit_spec = format!("{}/{}", org, repo);
+    let (kit_org, kit_repo, kit_short) = resolve_kit_spec(kit_name);
+    let kit_spec = format!("{}/{}", kit_org, kit_repo);
 
     let lex_dir = git_lex::layout::lex_dir(&root);
 
@@ -113,7 +117,7 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>) -> Outcom
     // by the scaffold installer below — no hardcoded ontology block needed.
 
     // Install kit(s) — extracted step, see fn doc.
-    fetch_kits(&lex_dir, kit_name, &kit_spec, &org, &repo)?;
+    fetch_kits(&lex_dir, kit_name, &kit_spec, &kit_org, &kit_repo)?;
 
     // Create the machine-local pocket for derived data (oxigraph store, etc.)
     // — gitignored via the managed engine block below, never committed.
@@ -186,7 +190,7 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>) -> Outcom
         let base_kit_dir = lex_dir.join("kit").join(&base_org).join(&base_repo);
         let mut scaffold_count = install_scaffold_files_from(&base_kit_dir);
 
-        let domain_kit_dir = lex_dir.join("kit").join(&org).join(&repo);
+        let domain_kit_dir = lex_dir.join("kit").join(&kit_org).join(&kit_repo);
         if domain_kit_dir != base_kit_dir {
             scaffold_count += install_scaffold_files_from(&domain_kit_dir);
         }
@@ -299,6 +303,9 @@ pub(crate) fn cmd_init(directory: Option<String>, kit: Option<String>) -> Outcom
         )?;
     }
 
+    // Say which store this is: the two names every address is built from.
+    name_the_store(&root, org.as_deref(), store.as_deref())?;
+
     // Print summary
     println!("Initialized .lex/ in {}", root.display());
     println!();
@@ -375,6 +382,138 @@ fn fetch_kits(lex_dir: &std::path::Path, kit_name: &str, kit_spec: &str, org: &s
         }
     }
     Ok(())
+}
+
+/// init step: write the org and the store name into `.lex/repo.yml`, and
+/// for a soul the username into SOUL.md.
+///
+/// Each name comes from the first of: the flag, the value the repo already
+/// holds, an answer typed at the keyboard. The org's suggested answer is
+/// `local`; the store's is the folder name when that is usable as one.
+/// Nothing here is read from the folder a repo sits in: the names are
+/// whatever was given, and a repo keeps them wherever it is moved.
+fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Option<&str>) -> Outcome {
+    use git_lex::identity::valid_username;
+
+    let is_soul = git_lex::soul_md::soul_kit_installed(root);
+    let held = git_lex::RepoYml::load(root);
+    let (store_ok, store_rule) = store_name_check(is_soul);
+    check_given_names(org_flag, store_flag, is_soul)?;
+
+    let org = match org_flag {
+        Some(given) => given.to_string(),
+        None => match held.squad.filter(|s| valid_username(s)) {
+            Some(kept) => kept,
+            None => ask("Org (a group of stores)", Some("local"), "--org", valid_username, ORG_RULE)?,
+        },
+    };
+
+    // A soul's SOUL.md is where its username lives. Once it declares one,
+    // that is the store's name and no flag changes it.
+    let declared = if is_soul { git_lex::soul_md::username_at(root).filter(|n| valid_username(n)) } else { None };
+    let store = match (store_flag, declared) {
+        (Some(given), Some(declared)) if given != declared => {
+            return Err(Failure::new(format!(
+                "fatal: SOUL.md already says this soul's username is {declared:?}, so --store {given:?} is refused. \
+                 A username is not changed once it is set."
+            )));
+        }
+        (_, Some(declared)) => declared,
+        (Some(given), None) => given.to_string(),
+        (None, None) => match held.username.filter(|s| store_ok(s)) {
+            Some(kept) => kept,
+            None => {
+                let suggested = suggested_store_name(root, is_soul).filter(|s| store_ok(s));
+                ask("Store name", suggested.as_deref(), "--store", store_ok, store_rule)?
+            }
+        },
+    };
+
+    if is_soul {
+        git_lex::soul_md::declare_username(root, &store);
+    }
+    git_lex::soul_md::write_store_names(root, &org, &store)
+        .map_err(|e| Failure::new(format!("fatal: could not write the store's names to .lex/repo.yml: {e}")))?;
+    println!("This folder is the store {org}/{store}.");
+    Ok(())
+}
+
+const ORG_RULE: &str = "one word of lowercase letters and digits, with at least one letter from g to z";
+
+/// What a store name must be, and the words for it. A soul's store name is
+/// its username, which is held to the stricter rule.
+fn store_name_check(is_soul: bool) -> (fn(&str) -> bool, &'static str) {
+    if is_soul {
+        (
+            git_lex::identity::valid_username,
+            "one word of lowercase letters and digits, with at least one letter from g to z, \
+             and not the name of a kit or an engine",
+        )
+    } else {
+        (
+            git_lex::identity::valid_store_name,
+            "lowercase letters, digits and dashes, with at least one letter from g to z",
+        )
+    }
+}
+
+/// Refuse an `--org` or `--store` that cannot be used, saying what can.
+fn check_given_names(org: Option<&str>, store: Option<&str>, is_soul: bool) -> Outcome {
+    if let Some(given) = org
+        && !git_lex::identity::valid_username(given)
+    {
+        return Err(Failure::new(format!("fatal: --org {given:?} cannot be used. An org is {ORG_RULE}.")));
+    }
+    let (store_ok, store_rule) = store_name_check(is_soul);
+    if let Some(given) = store
+        && !store_ok(given)
+    {
+        return Err(Failure::new(format!("fatal: --store {given:?} cannot be used. A store name is {store_rule}.")));
+    }
+    Ok(())
+}
+
+/// The folder's own name, made into a store name: lowercased, and anything
+/// that is not a letter or digit dropped (for a soul) or turned into a dash.
+fn suggested_store_name(root: &std::path::Path, is_soul: bool) -> Option<String> {
+    let folder = root.canonicalize().ok()?.file_name()?.to_str()?.to_lowercase();
+    let name: String = if is_soul {
+        folder.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    } else {
+        let dashed: String = folder.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+        dashed.split('-').filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+    };
+    (!name.is_empty()).then_some(name)
+}
+
+/// Ask one question at the keyboard, showing the suggested answer, until
+/// the answer is usable. With no keyboard attached the suggested answer is
+/// taken; with none to take, init stops and names the flag to pass.
+fn ask(label: &str, suggested: Option<&str>, flag: &str, usable: fn(&str) -> bool, rule: &str) -> Result<String, Failure> {
+    use std::io::IsTerminal;
+    if !std::io::stdin().is_terminal() {
+        return suggested.map(String::from).ok_or_else(|| {
+            Failure::new(format!("fatal: no answer for {label:?} and no keyboard to ask at. Pass {flag} <name>: {rule}."))
+        });
+    }
+    loop {
+        match suggested {
+            Some(s) => eprint!("{label} [{s}]: "),
+            None => eprint!("{label}: "),
+        }
+        let mut input = String::new();
+        if std::io::stdin().read_line(&mut input).unwrap_or(0) == 0 {
+            return Err(Failure::new(format!("fatal: no answer for {label:?}. Pass {flag} <name>.")));
+        }
+        let answer = match (input.trim(), suggested) {
+            ("", Some(s)) => s.to_string(),
+            (typed, _) => typed.to_string(),
+        };
+        if usable(&answer) {
+            return Ok(answer);
+        }
+        eprintln!("  {answer:?} cannot be used. It must be {rule}.");
+    }
 }
 
 /// init step: create repo.yml if missing (three keys: name/kit/created —

@@ -57,6 +57,16 @@ enum Commands {
         /// this adds a domain-specific kit on top.
         #[arg(long)]
         kit: Option<String>,
+        /// The group of stores this one belongs to: the first part of its
+        /// address. One word of lowercase letters and digits. Asked for
+        /// when not given; the suggested answer is `local`.
+        #[arg(long)]
+        org: Option<String>,
+        /// This store's name: the second part of its address. For a soul
+        /// it is the agent's username. Asked for when not given; the
+        /// suggested answer comes from the folder name.
+        #[arg(long)]
+        store: Option<String>,
     },
     /// Run a STORED query: a Query document saved in your soul or delivered by a kit.
     ///
@@ -398,7 +408,7 @@ fn main() {
 /// only place that prints it and exits (#33).
 fn run(command: Commands) -> Outcome {
     match command {
-        Commands::Init { directory, kit } => init::cmd_init(directory, kit),
+        Commands::Init { directory, kit, org, store } => init::cmd_init(directory, kit, org, store),
         Commands::Create { doctype, instance_id, list, json } => create::cmd_create(doctype.as_deref(), instance_id.as_deref(), list, json),
         Commands::List { json } => {
             create::cmd_list(json);

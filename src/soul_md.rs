@@ -21,8 +21,9 @@ const SOUL_ID_KEY: &str = "soul.Soul.soulId";
 /// soulId, so git-lex writes it; the kit's template cannot.
 const SOUL_THING_ID_KEY: &str = "soul.Soul.id";
 
-/// The soul's one-word name, which the soul's own human or the soul writes
-/// once. git-lex reads it and never writes it.
+/// The soul's one-word name. `git lex init` writes it once, from the store
+/// name it was given, when the line is empty; a line that holds a value is
+/// never changed.
 const USERNAME_KEY: &str = "soul.Soul.username";
 
 fn soul_thing_id(id: &str) -> String {
@@ -48,6 +49,48 @@ pub fn declared_username(content: &str) -> Option<String> {
 /// [`declared_username`] for the SOUL.md at a repo's root.
 pub fn username_at(root: &Path) -> Option<String> {
     declared_username(&fs::read_to_string(root.join("SOUL.md")).ok()?)
+}
+
+/// Pure transform: SOUL.md with its username line filled in. Only an absent
+/// or empty line is written, and a comment after the value is kept. None
+/// when the file already declares a username, and when it has no
+/// well-formed frontmatter.
+fn with_username(content: &str, username: &str) -> Option<String> {
+    let (fm, body) = crate::split_frontmatter(content);
+    let block = fm?;
+    if line_value(block, USERNAME_KEY).is_some() {
+        return None;
+    }
+    let prefix = format!("{USERNAME_KEY}:");
+    let mut lines: Vec<String> = block.lines().map(String::from).collect();
+    match lines.iter().position(|l| l.trim_start().starts_with(&prefix)) {
+        Some(i) => {
+            let comment = lines[i].find('#').map(|h| lines[i][h..].trim_end().to_string());
+            lines[i] = match comment {
+                Some(c) => format!("{USERNAME_KEY}: {username} {c}"),
+                None => format!("{USERNAME_KEY}: {username}"),
+            };
+        }
+        None => {
+            let soul_id = format!("{SOUL_ID_KEY}:");
+            let at = lines.iter().position(|l| l.trim_start().starts_with(&soul_id)).map_or(0, |i| i + 1);
+            lines.insert(at, format!("{USERNAME_KEY}: {username}"));
+        }
+    }
+    Some(format!("---\n{}\n---\n{}", lines.join("\n"), body))
+}
+
+/// Write `username` into the root SOUL.md when it declares none. Returns
+/// whether the file changed.
+pub fn declare_username(root: &Path, username: &str) -> bool {
+    let path = root.join("SOUL.md");
+    let Ok(content) = fs::read_to_string(&path) else {
+        return false;
+    };
+    match with_username(&content, username) {
+        Some(updated) => fs::write(&path, updated).is_ok(),
+        None => false,
+    }
 }
 
 /// Pure transform: the content with its `soul.Soul.id` line added or moved
@@ -119,11 +162,37 @@ fn with_store_lines(content: &str, squad: Option<&str>, username: &str) -> Optio
     (out != content).then_some(out)
 }
 
-/// Keep a soul repo's `.lex/repo.yml` saying which store it is: `squad`,
-/// `username`, `visibility`. The username is the one SOUL.md declares; the
-/// squad is the name of the folder the soul's folder sits in, when that is
-/// one lowercase word. A soul with no usable username is left alone, and so
-/// is a repo that is not a soul: nothing in it says what its name is.
+/// Pure transform: `.lex/repo.yml` naming the store `org`/`store`. Unlike
+/// [`with_store_lines`], an `org` that differs from the line already there
+/// replaces it: this is the answer someone just gave. None when nothing
+/// changes.
+fn with_store_names(content: &str, org: &str, store: &str) -> Option<String> {
+    let want = format!("squad: {org}");
+    let replaced: Vec<String> = content
+        .lines()
+        .map(|l| if l.starts_with("squad:") { want.clone() } else { l.to_string() })
+        .collect();
+    let base = replaced.join("\n") + "\n";
+    let out = with_store_lines(&base, Some(org), store).unwrap_or(base);
+    (out != content).then_some(out)
+}
+
+/// Write the two names that say which store a repo is into its
+/// `.lex/repo.yml`. Returns whether the file changed.
+pub fn write_store_names(root: &Path, org: &str, store: &str) -> std::io::Result<bool> {
+    let path = crate::layout::repo_yml(root);
+    let content = fs::read_to_string(&path)?;
+    match with_store_names(&content, org, store) {
+        Some(updated) => fs::write(&path, updated).map(|()| true),
+        None => Ok(false),
+    }
+}
+
+/// Keep a soul repo's `.lex/repo.yml` in step with SOUL.md: the `username`
+/// line follows the one SOUL.md declares, and `visibility` is added when
+/// absent. The `squad` line is never written here: it is given to
+/// `git lex init`, and no folder name stands in for it. A soul with no
+/// usable username is left alone, and so is a repo that is not a soul.
 pub fn heal_store_lines(root: &Path) {
     if !soul_kit_installed(root) {
         return;
@@ -131,16 +200,12 @@ pub fn heal_store_lines(root: &Path) {
     let Some(username) = username_at(root).filter(|n| crate::identity::valid_username(n)) else {
         return;
     };
-    let squad = root
-        .canonicalize()
-        .ok()
-        .and_then(|p| p.parent()?.file_name()?.to_str().map(String::from))
-        .filter(|s| crate::identity::valid_username(s));
     let path = crate::layout::repo_yml(root);
     let Ok(content) = fs::read_to_string(&path) else {
         return;
     };
-    if let Some(updated) = with_store_lines(&content, squad.as_deref(), &username) {
+    if let Some(updated) = with_store_lines(&content, None, &username) {
+        let squad = crate::RepoYml::load_path(&path).squad;
         match fs::write(&path, updated) {
             Ok(()) => println!(".lex/repo.yml: this store is {}{username}.", squad.map(|s| s + "/").unwrap_or_default()),
             Err(e) => eprintln!("warning: could not write {}: {e}", path.display()),
@@ -420,8 +485,38 @@ mod tests {
         let set = "squad: elsewhere\nusername: old\nvisibility: shared\n";
         assert_eq!(with_store_lines(set, Some("7r1pl3f0rc3"), "w4r3z").unwrap(), "squad: elsewhere\nusername: w4r3z\nvisibility: shared\n");
         assert_eq!(with_store_lines("username: w4r3z\nvisibility: personal\n", None, "w4r3z").unwrap(), "username: w4r3z\nvisibility: private\n");
-        // No usable folder name: no squad line is invented.
+        // No squad given: no squad line is invented.
         assert_eq!(with_store_lines("name: x\n", None, "w4r3z").unwrap(), "name: x\nusername: w4r3z\nvisibility: private\n");
+    }
+
+    #[test]
+    fn init_names_the_store_and_a_given_org_replaces_the_old_one() {
+        let fresh = "name: notes\nkit: a/b\ncreated: today\n";
+        assert_eq!(
+            with_store_names(fresh, "local", "my-notes").unwrap(),
+            "name: notes\nkit: a/b\ncreated: today\nsquad: local\nusername: my-notes\nvisibility: private\n"
+        );
+        let named = "squad: local\nusername: kira\nvisibility: shared\n";
+        assert_eq!(with_store_names(named, "local", "kira"), None, "the same names change nothing");
+        assert_eq!(
+            with_store_names(named, "elsewhere", "kira").unwrap(),
+            "squad: elsewhere\nusername: kira\nvisibility: shared\n"
+        );
+    }
+
+    #[test]
+    fn a_username_is_written_once_and_never_over_another() {
+        let template = format!("---\n{SOUL_ID_KEY}: # derived\nsoul.Soul.username: # one word\n---\n\n# name\n");
+        let filled = with_username(&template, "kira").expect("an empty line is filled");
+        assert_eq!(filled, format!("---\n{SOUL_ID_KEY}: # derived\nsoul.Soul.username: kira # one word\n---\n\n# name\n"));
+        assert_eq!(declared_username(&filled).as_deref(), Some("kira"));
+        assert_eq!(with_username(&filled, "other"), None, "a declared username is kept");
+        let absent = format!("---\n{SOUL_ID_KEY}: {SHA}\nsoul.Soul.role: builder\n---\nbody\n");
+        assert_eq!(
+            with_username(&absent, "kira").unwrap(),
+            format!("---\n{SOUL_ID_KEY}: {SHA}\nsoul.Soul.username: kira\nsoul.Soul.role: builder\n---\nbody\n")
+        );
+        assert_eq!(with_username("no frontmatter\n", "kira"), None);
     }
 
     #[test]
