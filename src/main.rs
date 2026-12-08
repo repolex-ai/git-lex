@@ -25,6 +25,7 @@ mod query;
 mod voice;
 mod session;
 mod identity_cmd;
+mod status;
 
 use git_lex::git::auto_commit_snapshot;
 
@@ -78,6 +79,14 @@ enum Commands {
         yes: bool,
         /// Print one JSON object on standard output and send everything
         /// else to standard error.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Check this store's setup: its names and address, its kits, the
+    /// pre-commit check, the machine's list of stores, and gitlexd. Changes nothing.
+    /// Exits 1 when something is wrong, with one line saying what to do.
+    Status {
+        /// Print one JSON object instead of text.
         #[arg(long)]
         json: bool,
     },
@@ -427,6 +436,7 @@ fn run(command: Commands) -> Outcome {
             create::cmd_list(json);
             Ok(())
         }
+        Commands::Status { json } => status::cmd_status(json),
         Commands::Save { message, dry_run, mechanical } => save::cmd_save(&message, dry_run, mechanical),
         Commands::Query { name, params, json } => query::cmd_query(name, params, json),
         Commands::Sparql { query, json } => query::cmd_sparql(query, json),

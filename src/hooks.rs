@@ -142,6 +142,16 @@ pub(crate) fn converge_hook() -> std::io::Result<bool> {
     Ok(before != after)
 }
 
+/// Is git-lex's section in this repo's pre-commit hook, whole and once?
+/// The same exact-line test `install_hook` uses, so the two never disagree.
+pub(crate) fn hook_installed() -> bool {
+    let Some(dir) = hooks_dir() else { return false };
+    let text = fs::read_to_string(dir.join("pre-commit")).unwrap_or_default();
+    let starts = text.lines().filter(|l| l.trim() == MARKER_START).count();
+    let ends = text.lines().filter(|l| l.trim() == MARKER_END).count();
+    starts == 1 && ends == 1
+}
+
 pub(crate) fn install_hook() -> std::io::Result<()> {
     let dir = hooks_dir().ok_or_else(|| std::io::Error::other(
         "could not locate .git/hooks (not a git repo?)",
