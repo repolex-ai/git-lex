@@ -67,6 +67,19 @@ enum Commands {
         /// suggested answer comes from the folder name.
         #[arg(long)]
         store: Option<String>,
+        /// The name the agent's saves are signed with, for a kit that
+        /// asks for one. Asked for when not given; the suggested answer
+        /// is the store name.
+        #[arg(long)]
+        agent_name: Option<String>,
+        /// Answer yes to every yes-or-no question, and take the suggested
+        /// answer for every name not given. Nothing is asked.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Print one JSON object on standard output and send everything
+        /// else to standard error.
+        #[arg(long)]
+        json: bool,
     },
     /// Run a STORED query: a Query document saved in your soul or delivered by a kit.
     ///
@@ -408,7 +421,7 @@ fn main() {
 /// only place that prints it and exits (#33).
 fn run(command: Commands) -> Outcome {
     match command {
-        Commands::Init { directory, kit, org, store } => init::cmd_init(directory, kit, org, store),
+        Commands::Init { directory, kit, org, store, agent_name, yes, json } => init::cmd_init(init::InitArgs { directory, kit, org, store, agent_name, yes, json }),
         Commands::Create { doctype, instance_id, list, json } => create::cmd_create(doctype.as_deref(), instance_id.as_deref(), list, json),
         Commands::List { json } => {
             create::cmd_list(json);
