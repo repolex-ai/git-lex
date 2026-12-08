@@ -91,7 +91,12 @@ pub fn find_git_root() -> Option<PathBuf> {
         return hit.clone();
     }
     let found = git_root_uncached();
-    memo.lock().unwrap().insert(cwd, found.clone());
+    // Only a root that was found is remembered. "Not a repository" can stop
+    // being true while this process runs: `git lex init` asks first and
+    // runs `git init` after.
+    if found.is_some() {
+        memo.lock().unwrap().insert(cwd, found.clone());
+    }
     found
 }
 
