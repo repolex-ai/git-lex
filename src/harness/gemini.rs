@@ -243,8 +243,13 @@ fn strip_fm_key(line: &str, key: &str) -> Option<String> {
     }
 }
 
+/// Remove a deployed skill folder whose `Skill/` source is gone. A folder
+/// is removed only when git tracks every file in it, so its content can be
+/// brought back from history. A folder holding anything never committed is
+/// kept and reported: it may be a skill written by hand in
+/// `.agents/skills/`, and deleting it could not be undone.
 fn prune_orphan_skill_dirs(
-    _root: &Path,
+    root: &Path,
     target_dir: &Path,
     source_names: &std::collections::HashSet<String>,
 ) {
@@ -259,10 +264,81 @@ fn prune_orphan_skill_dirs(
             continue;
         }
         let rel = format!(".agents/skills/{}", name);
+        if !super::claude::fully_tracked(root, &path) {
+            eprintln!(
+                "warning: {rel}/ has no Skill/ source but contains files never \
+                 committed to git, so it is kept. To keep it for good, write \
+                 Skill/{name}.md; to drop it, delete the folder yourself."
+            );
+            continue;
+        }
         if let Err(e) = fs::remove_dir_all(&path) {
             eprintln!("harness: could not prune {rel}: {e}");
         } else {
-            println!("Pruned: {rel}/ — its Skill/ source is gone.");
+            println!(
+                "Pruned: {rel}/ — its Skill/ source is gone; the deployed \
+                 copy is in git history (git log -- {rel})."
+            );
         }
+    }
+}
+
+#[cfg(test)]
+mod prune_tests {
+    use super::*;
+    use std::process::Command;
+
+    fn git(root: &Path, args: &[&str]) {
+        let ok = Command::new("git")
+            .current_dir(root)
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        assert!(ok, "git {args:?} failed");
+    }
+
+    fn repo_with_skill(tag: &str, name: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let root = std::env::temp_dir()
+            .join(format!("git-lex-gemini-prune-{}-{tag}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let skill = root.join(".agents").join("skills").join(name);
+        fs::create_dir_all(&skill).unwrap();
+        fs::write(skill.join("SKILL.md"), "---\nname: example\n---\nbody\n").unwrap();
+        git(&root, &["init", "-q"]);
+        (root, skill)
+    }
+
+    #[test]
+    fn a_folder_never_committed_is_kept() {
+        let (root, skill) = repo_with_skill("kept", "hand-made");
+        let none = std::collections::HashSet::new();
+        prune_orphan_skill_dirs(&root, &root.join(".agents").join("skills"), &none);
+        assert!(skill.join("SKILL.md").is_file());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_committed_folder_with_no_source_is_removed() {
+        let (root, skill) = repo_with_skill("removed", "left-over");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "deployed skill"]);
+        let none = std::collections::HashSet::new();
+        prune_orphan_skill_dirs(&root, &root.join(".agents").join("skills"), &none);
+        assert!(!skill.exists());
+        fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn a_committed_folder_with_one_new_file_is_kept() {
+        let (root, skill) = repo_with_skill("mixed", "edited");
+        git(&root, &["add", "."]);
+        git(&root, &["commit", "-q", "-m", "deployed skill"]);
+        fs::write(skill.join("notes.md"), "not committed\n").unwrap();
+        let none = std::collections::HashSet::new();
+        prune_orphan_skill_dirs(&root, &root.join(".agents").join("skills"), &none);
+        assert!(skill.join("notes.md").is_file());
+        fs::remove_dir_all(&root).ok();
     }
 }
