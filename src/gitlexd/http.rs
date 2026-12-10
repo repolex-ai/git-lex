@@ -430,9 +430,13 @@ async fn permitted(State(d): State<Arc<Daemon>>, req: Request, next: Next) -> Re
     }
 }
 
-/// `GET /git-lex/stores`: every store the caller may read, each with the
-/// description of its graph. The folder a store is in is told only to the
-/// store's owner and the machine's, once the machine is enforced.
+/// `GET /git-lex/stores`: every named store, for any caller, each with the
+/// description of its graph. The list is the directory: a service that
+/// routes queries for others reads it with no token of its own, to learn
+/// which stores exist and who may read each, so a store is never left out
+/// of it. What is withheld from a caller who may not read a store, or who
+/// is not one of its owners once the machine is enforced, is where on disk
+/// it is and what its last errors said.
 async fn stores(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Response {
     use super::access::{auth_mode, Described, Need};
     let caller = match caller_of(&headers) {
@@ -446,9 +450,7 @@ async fn stores(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Response {
         let mut row = soul_json(&s);
         match Described::of(&s) {
             Some(described) => {
-                if described.permits(mode, caller.as_ref(), Need::Read, owner.as_ref()).is_err() {
-                    continue;
-                }
+                let may_read = described.permits(mode, caller.as_ref(), Need::Read, owner.as_ref()).is_ok();
                 row["org"] = serde_json::json!(described.org);
                 row["store"] = serde_json::json!(described.store);
                 row["graphs"] = serde_json::json!(described
@@ -462,8 +464,13 @@ async fn stores(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Response {
                         "readableBy": g.readable_by,
                     }))
                     .collect::<Vec<_>>());
-                if mode.is_enforced() && !described.is_owners(caller.as_ref(), owner.as_ref()) {
-                    row.as_object_mut().map(|o| o.remove("folder"));
+                if !may_read || (mode.is_enforced() && !described.is_owners(caller.as_ref(), owner.as_ref())) {
+                    if let Some(o) = row.as_object_mut() {
+                        // The errors can name files and folders.
+                        for key in ["folder", "last_error", "open_error"] {
+                            o.remove(key);
+                        }
+                    }
                 }
             }
             // A repository with no names yet cannot be asked anything; it

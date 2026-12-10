@@ -142,10 +142,12 @@ readable_by:
   - https://repolex.ai/mysquad
 ```
 
-`GET /git-lex/stores` lists the stores the caller may read. Each row carries
-`org`, `store` and `graphs`: one entry for the now view, with its `owner`,
-`visibility` and `readableBy`. Once enforced, `folder` is given only to the
-store's owner and the machine's owner.
+`GET /git-lex/stores` lists every named store to any caller, token or not:
+it is the directory other services read to learn which stores exist and who
+may read each. Each row carries `org`, `store` and `graphs`: one entry for
+the now view, with its `owner`, `visibility` and `readableBy`. Once
+enforced, `folder` and the last errors are given only to the store's owner
+and the machine's owner.
 
 A service acting for someone needs the scope `git-lex:read` to read and
 `git-lex:write` to sync or delete.
