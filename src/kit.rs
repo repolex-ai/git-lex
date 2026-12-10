@@ -191,6 +191,68 @@ pub fn remove_optional_kit(path: &std::path::Path, spec: &str) -> std::io::Resul
     remove_repo_yml_list_item(path, "optional_kits", spec)
 }
 
+/// Set the ref a kit is held at, in repo.yml: its `kit:` line or its entry
+/// under `optional_kits:` becomes `<kit>@<at>`. Only that one value is
+/// rewritten; every other line, comment and the value's own spelling of the
+/// kit (short or `org/repo`) stay as they were. Returns whether the kit was
+/// found in the file.
+pub fn set_kit_ref(path: &std::path::Path, kit: &str, at: &str) -> std::io::Result<bool> {
+    let content = fs::read_to_string(path)?;
+    let (want_org, want_repo, _) = resolve_kit_spec(kit);
+    let mut found = false;
+    let mut in_optional = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        let indent = &line[..line.len() - trimmed.len()];
+        // Where the value starts, if this line can hold a kit.
+        let lead = if indent.is_empty() && trimmed.starts_with("kit:") {
+            in_optional = false;
+            Some("kit:")
+        } else if indent.is_empty() && !trimmed.is_empty() && !trimmed.starts_with('#') {
+            in_optional = trimmed.starts_with("optional_kits:");
+            None
+        } else if in_optional && trimmed.starts_with("- ") {
+            Some("-")
+        } else {
+            None
+        };
+        if let Some(lead) = lead {
+            let rest = &trimmed[lead.len()..];
+            let value_at = rest.len() - rest.trim_start().len();
+            let (gap, rest) = rest.split_at(value_at);
+            // The value ends at a comment or the end of the line.
+            let value = match rest.find(" #") {
+                Some(i) => &rest[..i],
+                None => rest,
+            }
+            .trim_end();
+            let tail = &rest[value.len()..];
+            let quote = value.chars().next().filter(|c| (*c == '"' || *c == '\'') && value.len() > 1 && value.ends_with(*c));
+            let bare = match quote {
+                Some(_) => &value[1..value.len() - 1],
+                None => value,
+            };
+            let (org, repo, _) = resolve_kit_spec(bare);
+            if !bare.is_empty() && org == want_org && repo == want_repo {
+                let q = quote.map(String::from).unwrap_or_default();
+                out.push(format!("{indent}{lead}{gap}{q}{}@{at}{q}{tail}", crate::split_kit_ref(bare).0));
+                found = true;
+                continue;
+            }
+        }
+        out.push(line.to_string());
+    }
+    if found {
+        let mut text = out.join("\n");
+        if content.ends_with('\n') {
+            text.push('\n');
+        }
+        fs::write(path, text)?;
+    }
+    Ok(found)
+}
+
 /// Kit scope as declared by `scope:` in the kit's kit.yml.
 ///
 /// - `Base`: ships system ontologies/UI for every repo. Implicit; always
@@ -1806,6 +1868,29 @@ mod tests {
         let got = read_repo_yml_optional_kits(&p);
         assert_eq!(got, vec!["a/b".to_string()]);
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn set_kit_ref_rewrites_only_the_named_kit() {
+        let dir = std::env::temp_dir().join(format!("git-lex-set-kit-ref-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("repo.yml");
+        let before = "# a comment\nname: x\nkit: repolex-ai/git-lex-kit-soul  # the main kit\nkitchen: untouched\noptional_kits:\n  - copia@v0.1.0\n  - \"acme/their-kit\"\nsubstrates:\n  - copia\n";
+        fs::write(&path, before).unwrap();
+
+        assert!(set_kit_ref(&path, "soul", "v1.2.0").unwrap());
+        assert!(set_kit_ref(&path, "repolex-ai/git-lex-kit-copia", "main").unwrap());
+        assert!(set_kit_ref(&path, "acme/their-kit@old", "0123abc").unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# a comment\nname: x\nkit: repolex-ai/git-lex-kit-soul@v1.2.0  # the main kit\nkitchen: untouched\noptional_kits:\n  - copia@main\n  - \"acme/their-kit@0123abc\"\nsubstrates:\n  - copia\n"
+        );
+        // A kit that is not listed changes nothing.
+        let now = fs::read_to_string(&path).unwrap();
+        assert!(!set_kit_ref(&path, "ravel", "v1").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), now);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

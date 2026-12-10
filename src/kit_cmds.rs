@@ -409,12 +409,54 @@ pub(crate) fn collect_kits_for_update(root: &std::path::Path, target: Option<&st
     }
 }
 
-pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
+/// `--to <ref>`: write the ref the named kit is held at into repo.yml,
+/// after checking that the kit's repository has it. The update that follows
+/// then fetches it like any other held kit.
+fn hold_kit_at(root: &std::path::Path, kit_arg: Option<&str>, at: &str) -> Outcome {
+    let Some(kit) = kit_arg else {
+        return Err(Failure::new("`--to` moves one kit, so name it: git lex kit-update <kit> --to <ref>"));
+    };
+    if at.is_empty() || at.chars().any(|c| c.is_whitespace() || c == '@' || c == '#' || c == '"' || c == '\'') {
+        return Err(Failure::new(format!("'{at}' cannot be a tag, branch or commit name.")));
+    }
+    let (org, repo, _) = resolve_kit_spec(kit);
+    if format!("{org}/{repo}") == git_lex::BASE_KIT {
+        return Err(Failure::new("The base kit is not listed in .lex/repo.yml and cannot be held at a ref yet. It follows its main branch."));
+    }
+    let installed = collect_kits_for_update(root, None)?;
+    if !installed.iter().any(|k| {
+        let (o, r, _) = resolve_kit_spec(k);
+        o == org && r == repo
+    }) {
+        return Err(Failure::new(format!("Kit '{kit}' is not installed in this repo. Use `git lex kit-add` first.")));
+    }
+    if remote_kit_sha(&format!("{org}/{repo}@{at}")).is_none() {
+        return Err(Failure::new([
+            format!("'{at}' could not be found in https://github.com/{org}/{repo}."),
+            String::from("Check that it has a tag or branch of that name, and that it can be reached."),
+            String::from("Nothing was changed."),
+        ].join("\n")));
+    }
+    let repo_yml = git_lex::layout::repo_yml(root);
+    match git_lex::kit::set_kit_ref(&repo_yml, &format!("{org}/{repo}"), at) {
+        Ok(true) => {
+            println!("Kit '{org}/{repo}' is now held at {at} (written to .lex/repo.yml).");
+            Ok(())
+        }
+        Ok(false) => Err(Failure::new(format!("Kit '{org}/{repo}' is installed but its line in .lex/repo.yml could not be found. Nothing was changed."))),
+        Err(e) => Err(Failure::new(format!("cannot write .lex/repo.yml: {e}"))),
+    }
+}
+
+pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Outcome {
     let root = require_git_root()?;
     let lex_dir = git_lex::layout::lex_dir(&root);
 
     if !lex_dir.exists() {
         return Err(Failure::new("Not a git-lex repo. Run 'git lex init' first."));
+    }
+    if let Some(at) = &to {
+        hold_kit_at(&root, kit_arg.as_deref(), at)?;
     }
 
     // TWO SCOPES, and they are NOT the same one (#102). Keeping them as two
