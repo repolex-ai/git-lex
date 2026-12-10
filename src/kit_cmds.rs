@@ -411,6 +411,9 @@ fn hold_kit_at(root: &std::path::Path, kit_arg: Option<&str>, at: &str) -> Outco
     if at.is_empty() || at.chars().any(|c| c.is_whitespace() || c == '@' || c == '#' || c == '"' || c == '\'') {
         return Err(Failure::new(format!("'{at}' cannot be a tag, branch or commit name.")));
     }
+    // `base` is this repository's base kit, whichever repository that is.
+    let base = git_lex::base_kit_spec(root);
+    let kit = if kit == "base" { git_lex::split_kit_ref(&base).0 } else { kit };
     let (org, repo, _) = resolve_kit_spec(kit);
     let installed = collect_kits_for_update(root, None)?;
     if !installed.iter().any(|k| {
@@ -427,20 +430,16 @@ fn hold_kit_at(root: &std::path::Path, kit_arg: Option<&str>, at: &str) -> Outco
         ].join("\n")));
     }
     let repo_yml = git_lex::layout::repo_yml(root);
+    // The base kit is held on its own line, never on a `kit:` line that
+    // happens to name it: the list of installed kits takes it from there.
+    if git_lex::is_base_kit(root, &format!("{org}/{repo}")) {
+        git_lex::kit::set_base_kit(&repo_yml, &format!("{org}/{repo}@{at}")).map_err(|e| Failure::new(format!("cannot write .lex/repo.yml: {e}")))?;
+        println!("The base kit '{org}/{repo}' is now held at {at} (written to .lex/repo.yml as base_kit:).");
+        return Ok(());
+    }
     match git_lex::kit::set_kit_ref(&repo_yml, &format!("{org}/{repo}"), at) {
         Ok(true) => {
             println!("Kit '{org}/{repo}' is now held at {at} (written to .lex/repo.yml).");
-            Ok(())
-        }
-        // The default base kit has no line of its own until it is held.
-        Ok(false) if git_lex::is_base_kit(root, &format!("{org}/{repo}")) => {
-            let mut text = fs::read_to_string(&repo_yml).map_err(|e| Failure::new(format!("cannot read .lex/repo.yml: {e}")))?;
-            if !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&format!("base_kit: {org}/{repo}@{at}\n"));
-            fs::write(&repo_yml, text).map_err(|e| Failure::new(format!("cannot write .lex/repo.yml: {e}")))?;
-            println!("The base kit '{org}/{repo}' is now held at {at} (written to .lex/repo.yml as base_kit:).");
             Ok(())
         }
         Ok(false) => Err(Failure::new(format!("Kit '{org}/{repo}' is installed but its line in .lex/repo.yml could not be found. Nothing was changed."))),
@@ -458,6 +457,8 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     if let Some(at) = &to {
         hold_kit_at(&root, kit_arg.as_deref(), at)?;
     }
+    // `base` names this repository's base kit from here on as well.
+    let kit_arg = kit_arg.map(|k| if k == "base" { git_lex::split_kit_ref(&git_lex::base_kit_spec(&root)).0.to_string() } else { k });
 
     // Every installed kit is fetched and every installed kit is rebuilt,
     // whether or not one was named. The rebuild can never be narrower than

@@ -152,12 +152,13 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     // Every repo gets the base kit. If --kit is specified, that kit is
     // installed alongside base (not instead of it). The kit_spec in repo.yml
     // records the domain kit; base is implicit and always present.
-    let kit_name = kit.as_deref().unwrap_or(BASE_KIT);
+    let own_base = git_lex::base_kit_spec(&root);
+    let kit_name = kit.as_deref().unwrap_or(&own_base);
     let (kit_org, kit_repo, kit_short) = resolve_kit_spec(kit_name);
     let kit_spec = format!("{}/{}", kit_org, kit_repo);
     // What is fetched and written to repo.yml: the kit at the ref given, at
     // the ref repo.yml already holds it at, or at its newest release. The
-    // base kit is not listed in repo.yml and follows its main branch.
+    // base kit is fetched as repo.yml's `base_kit:` says, else from main.
     let kit_install = if git_lex::is_base_kit(&root, &kit_spec) {
         kit_spec.clone()
     } else {

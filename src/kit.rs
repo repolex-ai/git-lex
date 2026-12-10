@@ -199,8 +199,36 @@ pub fn remove_optional_kit(path: &std::path::Path, spec: &str) -> std::io::Resul
     Ok(())
 }
 
-/// Set the ref a kit is held at, in repo.yml: its `kit:` or `base_kit:`
-/// line, or its entry under `optional_kits:`, becomes `<kit>@<at>`. Only that one value is
+/// Write the base kit into repo.yml as `base_kit: <spec>`: in place of the
+/// file's `base_kit:` line, whatever it holds, or as a new last line. No
+/// other line is touched, so a `kit:` line that names the base kit (a
+/// repository with no other kit) stays as it is and the file never holds
+/// two `base_kit:` keys.
+pub fn set_base_kit(path: &std::path::Path, spec: &str) -> std::io::Result<()> {
+    let content = fs::read_to_string(path)?;
+    let mut done = false;
+    let mut out: Vec<String> = Vec::new();
+    for line in content.lines() {
+        if line.starts_with("base_kit:") {
+            if !done {
+                // A comment after the value stays, with the space before it.
+                let tail = line.find(" #").map(|i| &line[line[..i].trim_end().len()..]).unwrap_or("");
+                out.push(format!("base_kit: {spec}{tail}"));
+                done = true;
+            }
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if !done {
+        out.push(format!("base_kit: {spec}"));
+    }
+    fs::write(path, out.join("\n") + "\n")
+}
+
+/// Set the ref a kit is held at, in repo.yml: its `kit:` line or its entry
+/// under `optional_kits:` becomes `<kit>@<at>`. The base kit has its own
+/// line and its own writer, `set_base_kit`. Only that one value is
 /// rewritten; every other line, comment and the value's own spelling of the
 /// kit (short or `org/repo`) stay as they were. Returns whether the kit was
 /// found in the file.
@@ -217,9 +245,7 @@ pub fn set_kit_ref(path: &std::path::Path, kit: &str, at: &str) -> std::io::Resu
         let lead = if indent.is_empty() && trimmed.starts_with("kit:") {
             in_optional = false;
             Some("kit:")
-        } else if indent.is_empty() && trimmed.starts_with("base_kit:") {
-            in_optional = false;
-            Some("base_kit:")
+
         } else if indent.is_empty() && !trimmed.is_empty() && !trimmed.starts_with('#') {
             in_optional = trimmed.starts_with("optional_kits:");
             None
@@ -2132,10 +2158,17 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "# a comment\nname: x\nkit: repolex-ai/git-lex-kit-soul@v1.2.0  # the main kit\nkitchen: untouched\noptional_kits:\n  - copia@main\n  - \"acme/their-kit@0123abc\"\nsubstrates:\n  - copia\n"
         );
-        // The base kit's own line is rewritten the same way.
-        fs::write(&path, "name: x\nbase_kit: acme/their-base\nkit: soul\n").unwrap();
-        assert!(set_kit_ref(&path, "acme/their-base", "v2").unwrap());
-        assert_eq!(fs::read_to_string(&path).unwrap(), "name: x\nbase_kit: acme/their-base@v2\nkit: soul\n");
+        // The base kit has its own writer: its line is replaced or added,
+        // an empty one included, and a `kit:` line naming it is left alone.
+        fs::write(&path, "name: x\nbase_kit: acme/their-base  # ours\nkit: soul\n").unwrap();
+        set_base_kit(&path, "acme/their-base@v2").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "name: x\nbase_kit: acme/their-base@v2  # ours\nkit: soul\n");
+        fs::write(&path, "kit: repolex-ai/git-lex-kit-base\nbase_kit:\noptional_kits:\n  - copia\n").unwrap();
+        set_base_kit(&path, "repolex-ai/git-lex-kit-base@v1").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kit: repolex-ai/git-lex-kit-base\nbase_kit: repolex-ai/git-lex-kit-base@v1\noptional_kits:\n  - copia\n");
+        fs::write(&path, "kit: soul\noptional_kits:\n  - copia\n").unwrap();
+        set_base_kit(&path, "repolex-ai/git-lex-kit-base@main").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "kit: soul\noptional_kits:\n  - copia\nbase_kit: repolex-ai/git-lex-kit-base@main\n");
         // A kit that is not listed changes nothing.
         let now = fs::read_to_string(&path).unwrap();
         assert!(!set_kit_ref(&path, "ravel", "v1").unwrap());
