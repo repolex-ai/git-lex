@@ -324,26 +324,10 @@ enum Commands {
         #[command(subcommand)]
         command: SoulCommands,
     },
-    /// Attach or read sovereign voice reflections on the commit tree (git notes on refs/notes/soul/voice)
-    #[command(hide = true)]
-    Voice {
-        /// Message to attach to HEAD
-        message: Option<String>,
-        /// List recent voice notes across git history
-        #[arg(long)]
-        list: bool,
-    },
     /// The agent's own key and token: who this session is, provably
     Identity {
         #[command(subcommand)]
         command: IdentityCommands,
-    },
-    /// Inspect active session attestation, genesis SHA, and substrate provenance
-    #[command(hide = true)]
-    Session {
-        /// Emit as JSON
-        #[arg(long)]
-        json: bool,
     },
 }
 
@@ -489,7 +473,6 @@ fn run(command: Commands) -> Outcome {
             SoulCommands::Session { json } => session::cmd_session(json),
             SoulCommands::Voice { message, list } => voice::cmd_voice(message.as_deref(), list),
         },
-        Commands::Voice { message, list } => voice::cmd_voice(message.as_deref(), list),
         Commands::Identity { command } => match command {
             IdentityCommands::Bind => identity_cmd::cmd_bind(),
             IdentityCommands::Token { owner, service } => identity_cmd::cmd_token(owner, service.as_deref()),
@@ -501,7 +484,6 @@ fn run(command: Commands) -> Outcome {
             IdentityCommands::Owner => identity_cmd::cmd_owner(),
             IdentityCommands::Retire { id } => identity_cmd::cmd_retire(&id),
         },
-        Commands::Session { json } => session::cmd_session(json),
     }
 }
 

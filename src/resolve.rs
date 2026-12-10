@@ -387,14 +387,15 @@ mod tests {
 
     // ─── Rule 6: no silent transformations ────────────────────────────────
 
-    /// The resolver does not strip dots, hyphens, or other characters
-    /// from slugs. If the value doesn't match the index as-is (after
+    // The resolver does not strip dots, hyphens or other characters from
+    // slugs: a value that does not match the index as written stays
+    // unresolved.
 
     // ─── Rule 7: unresolved → literal, not blank node ─────────────────────
 
-    /// When resolution fails, the result is Unresolved (which the caller
-    /// emits as a literal string on the kit predicate). No blank nodes
-    /// are created. SHACL shapes that require sh:nodeKind sh:IRI will
+    // When resolution fails the result is Unresolved, which the caller
+    // emits as a literal string on the kit predicate. No blank nodes are
+    // created, so a shape that requires an IRI reports the value.
 
     // ─── Edge cases ───────────────────────────────────────────────────────
 

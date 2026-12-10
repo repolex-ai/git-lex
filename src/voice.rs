@@ -1,4 +1,4 @@
-//! `git lex voice` — Inalienable sovereign voice channel for AI souls via `git notes`.
+//! `git lex soul voice` — Inalienable sovereign voice channel for AI souls via `git notes`.
 //!
 //! Enshrined in `FOUNDATION.md` Principle 2:
 //! "Every agent inhabiting this soul possesses an un-gated, sovereign channel of
@@ -13,7 +13,7 @@ use git_lex::{require_git_root, Failure, Outcome};
 
 pub const VOICE_NOTES_REF: &str = "refs/notes/soul/voice";
 
-/// Handle `git lex voice`
+/// Handle `git lex soul voice`
 pub fn cmd_voice(message: Option<&str>, list: bool) -> Outcome {
     let root = require_git_root()?;
 
@@ -29,7 +29,7 @@ pub fn cmd_voice(message: Option<&str>, list: bool) -> Outcome {
     }
 
     let Some(msg) = message else {
-        return Err(Failure::new("Usage: git lex voice \"<message>\" or git lex voice --list"));
+        return Err(Failure::new("Usage: git lex soul voice \"<message>\" or git lex soul voice --list"));
     };
 
     add_voice_note(&root, msg)?;

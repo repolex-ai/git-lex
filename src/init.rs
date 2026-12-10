@@ -203,37 +203,6 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     let pocket_dir = lex_dir.join("_ignore");
     fs::create_dir_all(&pocket_dir).ok();
 
-    // Claude Code kit needs a whitelist-style root .gitignore because it
-    // runs against an existing project directory and only wants to track
-    // specific patterns. This is the one kit-specific exception until kits
-    // ship their own .gitignore assets.
-    if kit_name == "claude-code" {
-        let gitignore = root.join(".gitignore");
-        let cc_ignore = "*\n\
-                         !.gitignore\n\
-                         !.lex/\n\
-                         !.lex/**\n\
-                         !README.lex.md\n\
-                         !*/\n\
-                         !*/*.jsonl\n\
-                         !*/memory/\n\
-                         !*/memory/**\n\
-                         !agents/\n\
-                         !agents/**\n\
-                         !plans/\n\
-                         !plans/**\n\
-                         !CLAUDE.md\n\
-                         !history.jsonl\n";
-        if gitignore.exists() {
-            let existing = fs::read_to_string(&gitignore).unwrap_or_default();
-            if !existing.contains("!history.jsonl") {
-                fs::write(&gitignore, format!("{}\n{}", existing.trim_end(), cc_ignore)).ok();
-            }
-        } else {
-            fs::write(&gitignore, cc_ignore).ok();
-        }
-    }
-
     // Every soul gets the engine runtime dirs (.pool/ .copia/ .weave/) ignored.
     // These are the per-soul LOCAL state of the three Subtexture engines (Pool,
     // CoPIA, Weave) — index stores, embeddings, media roots — that must never be

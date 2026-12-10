@@ -162,13 +162,13 @@ fn remove_repo_yml_list_item(
 }
 
 /// Read the `optional_kits:` list from a repo.yml. Returns the kit specs
-/// (e.g. `["repolex-ai/git-lex-kit-innerworld"]`). Empty if missing or absent.
+/// (e.g. `["repolex-ai/git-lex-kit-copia"]`). Empty if missing or absent.
 ///
 /// Format:
 /// ```yaml
 /// optional_kits:
-///   - repolex-ai/git-lex-kit-innerworld
-///   - repolex-ai/git-lex-kit-thoughtsmith
+///   - repolex-ai/git-lex-kit-copia
+///   - repolex-ai/git-lex-kit-ravel
 /// ```
 pub use crate::read_repo_yml_optional_kits;
 
@@ -259,7 +259,7 @@ pub fn set_kit_ref(path: &std::path::Path, kit: &str, at: &str) -> std::io::Resu
 ///   installed first by init. Only one base kit per repo.
 /// - `Domain`: the repo's primary kit (soul, squad, lab, etc.). Recorded
 ///   in `repo.yml`'s `kit:` field. Exactly one per repo.
-/// - `Optional`: add-on kits (innerworld, thoughtsmith, etc.). Tracked in
+/// - `Optional`: add-on kits (copia, ravel and others). Tracked in
 ///   `repo.yml`'s `optional_kits:` list. Zero or more per repo.
 ///
 /// If a kit's kit.yml omits `scope:`, default is `Domain` (back-compat —
@@ -286,7 +286,7 @@ impl KitScope {
 /// if the field is missing (back-compat).
 ///
 /// The kit_dir is the on-disk install location of the kit (e.g.
-/// `.lex/kit/repolex-ai/git-lex-kit-innerworld/`).
+/// `.lex/kit/repolex-ai/git-lex-kit-copia/`).
 pub fn read_kit_scope(kit_dir: &std::path::Path) -> KitScope {
     let path = kit_dir.join("kit.yml");
     let content = match fs::read_to_string(&path) {

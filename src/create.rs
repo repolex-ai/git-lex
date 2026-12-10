@@ -58,7 +58,7 @@ pub(crate) fn cmd_list(json: bool) {
 ///   - bare name: `place` or `Place` (case-insensitive). Resolves if exactly
 ///     one kit declares this type. Errors with disambiguation hint if more
 ///     than one does.
-///   - kit-prefixed: `innerworld/place` (also case-insensitive on the class
+///   - kit-prefixed: `copia/place` (also case-insensitive on the class
 ///     part; kit-short must match exactly). Resolves directly to that kit's
 ///     class, no collision check.
 ///
@@ -73,8 +73,8 @@ fn resolve_doctype_across_kits(
     // domain, then optionals (alphabetical).
     let installed = git_lex::installed_kit_specs(root);
 
-    // Detect kit-prefixed form: `innerworld/place` or `copia.place`. The kit-short is the
-    // last segment of the kit spec (innerworld in repolex-ai/git-lex-kit-innerworld).
+    // Detect kit-prefixed form: `copia/place` or `copia.place`. The kit-short is the
+    // last segment of the kit spec (copia in repolex-ai/git-lex-kit-copia).
     let (kit_filter, class_part) = match doctype.split_once('/').or_else(|| doctype.split_once('.')) {
         Some((k, c)) => (Some(k.to_lowercase()), c.to_string()),
         None => (None, doctype.to_string()),

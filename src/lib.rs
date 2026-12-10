@@ -220,11 +220,6 @@ pub fn require_git_root() -> Outcome<std::path::PathBuf> {
     find_git_root().ok_or_else(|| Failure::new("fatal: not a git repository (run this inside a repo)"))
 }
 
-/// Create or open the persistent store, with clean errors (no panics) for
-/// the two user-reachable failures: not-a-repo and a locked/broken store.
-/// Every write path enters here, so this is also where a pre-pocket store
-/// migrates into `.lex/_ignore/` (the ravel pattern: migrate at the top of
-/// every write, loud on action, refuse ambiguity).
 /// Is this repository set up for git-lex? The one fact that says so is
 /// `.lex/repo.yml`, which only `git lex init` writes. Absence is not a
 /// thing to heal: `git lex nuke` deletes `.lex/` on purpose, and a command
@@ -874,14 +869,6 @@ pub fn conventional_kit_namespace(short: &str) -> String {
     format!("https://repolex.ai/ontology/{}/", short)
 }
 
-/// The repo's a-box namespace base — DERIVED, never configured and never
-/// hardcoded (per goodlux: nothing is hardcoded to the soul kit).
-///
-/// Derivation: `https://repolex.ai/<ns>` where `<ns>` is
-///   1. the domain kit's short name (`kit: soul` → `soul`);
-///   2. else the repo.yml `name:`, slugified — kit-less repos get their
-///      own namespace instead of being wrongly stamped `soul`;
-///   3. else `repo` — a last-resort constant so IRIs stay valid.
 /// The address every instance and graph in this repo's store sits under
 /// (per goodlux): `https://repolex.ai/{squad}/{store}/` when
 /// `.lex/repo.yml` names both, where the store name is the username for a
@@ -901,6 +888,14 @@ pub fn store_root_at(root: &std::path::Path) -> String {
 /// (`https://repolex.ai/ontology/...`).
 pub const PLATFORM_ROOT: &str = "https://repolex.ai/";
 
+/// The repo's a-box namespace base — DERIVED, never configured and never
+/// hardcoded (per goodlux: nothing is hardcoded to the soul kit).
+///
+/// Derivation: `https://repolex.ai/<ns>` where `<ns>` is
+///   1. the domain kit's short name (`kit: soul` → `soul`);
+///   2. else the repo.yml `name:`, slugified — kit-less repos get their
+///      own namespace instead of being wrongly stamped `soul`;
+///   3. else `repo` — a last-resort constant so IRIs stay valid.
 pub fn resource_base_at(root: &std::path::Path) -> String {
     let y = RepoYml::load(root);
     let ns = y
