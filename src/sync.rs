@@ -116,7 +116,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
                 return Err(Failure::new(format!("ERROR: could not clear the store for a rebuild: {e}")));
             }
         }
-        forget_synced_to(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+        say_rebuilding(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     }
 
     // A store built under another root (before this repo had a squad and a
@@ -158,7 +158,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     if full_rebuild {
         // Killed part-way, the rebuild must not leave a store that says it
         // is synced.
-        forget_synced_to(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+        say_rebuilding(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     }
 
     // An append keeps the git layer's graphs: the git layer step after the
@@ -500,7 +500,8 @@ fn rewound_event_commits(store: &Store, root: &std::path::Path, head_sha: &str) 
 /// writes them last), so a store with none has never completed a sync.
 pub fn synced_marker(store: &Store) -> Option<String> {
     if let Some(sha) = synced_to_statement(store) {
-        return Some(sha);
+        // Empty while a rebuild is under way: synced to nothing yet.
+        return (!sha.is_empty()).then_some(sha);
     }
     // A store last written by a build without the synced-to statement: the
     // newest commit ordinal says where it got to.
@@ -560,6 +561,13 @@ fn forget_synced_to(store: &Store) -> Result<(), String> {
         store.remove(q).map_err(|e| format!("cannot remove the synced-to statement: {e}"))?;
     }
     Ok(())
+}
+
+/// Say that the store is being rebuilt and is synced to nothing. The
+/// statement stays, empty, so that what the rebuild has written so far is
+/// never read as the mark of a store from before the statement existed.
+fn say_rebuilding(store: &Store) -> Result<(), String> {
+    write_synced_to(store, "")
 }
 
 /// Say that the store is synced to `head_sha`. The last write of a sync.
@@ -2789,6 +2797,25 @@ mod batched_rebuild_tests {
 
     /// A store whose statement names another commit is not synced to HEAD,
     /// whatever ordinals it holds.
+    /// A rebuild writes the commit ordinals before it is finished. A store
+    /// stopped there must not read as synced to the newest of them.
+    #[test]
+    fn a_store_being_rebuilt_is_synced_to_nothing() {
+        let store = Store::new().unwrap();
+        let nq = format!(
+            "<{c}> <{SYNC_MARKER_PREDICATE}> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> <{g}> .\n\
+             <{c}> <https://repolex.ai/ontology/git-lex/git2/id> \"ccc\" <{g}> .\n",
+            c = "https://example.org/Commit/ccc",
+            g = "https://example.org/commits"
+        );
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes())).unwrap();
+        assert_eq!(synced_marker(&store).as_deref(), Some("ccc"));
+        say_rebuilding(&store).unwrap();
+        assert_eq!(synced_marker(&store), None);
+        write_synced_to(&store, "ccc").unwrap();
+        assert_eq!(synced_marker(&store).as_deref(), Some("ccc"));
+    }
+
     #[test]
     fn a_statement_for_another_commit_is_not_the_fast_path() {
         let store = Store::new().unwrap();
