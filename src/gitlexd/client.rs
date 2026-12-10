@@ -254,15 +254,30 @@ pub fn query(root: &Path, sparql: &str) -> Result<QueryResponse, String> {
     }
 }
 
-pub fn stores() -> Result<serde_json::Value, String> {
+/// The stores gitlexd holds, one row each. gitlexd answers with a plain
+/// list, as every daemon of the stack does; one built before that wrapped
+/// the list in an object, and its answer is read too, so a new command
+/// line still works beside a gitlexd that has not been restarted yet.
+pub fn stores() -> Result<Vec<serde_json::Value>, String> {
     let resp = with_token(agent(Duration::from_secs(5)).get(format!("{}/git-lex/stores", super::base_url())), caller_token())
         .call()
         .map_err(|e| format!("gitlexd did not answer: {e}"))?;
     let (status, _, body) = read(resp);
     if status == 200 {
-        serde_json::from_str(&body).map_err(|e| e.to_string())
+        store_rows(&body)
     } else {
         Err(error_text(status, &body))
+    }
+}
+
+fn store_rows(body: &str) -> Result<Vec<serde_json::Value>, String> {
+    match serde_json::from_str(body).map_err(|e| e.to_string())? {
+        serde_json::Value::Array(rows) => Ok(rows),
+        serde_json::Value::Object(mut wrapped) => match wrapped.remove("stores") {
+            Some(serde_json::Value::Array(rows)) => Ok(rows),
+            _ => Err("gitlexd's list of stores was not a list".to_string()),
+        },
+        _ => Err("gitlexd's list of stores was not a list".to_string()),
     }
 }
 
@@ -283,6 +298,16 @@ mod tests {
         assert!(matches!(sync_outcome(409, r#"{"error":"two folders"}"#), Err(SyncError::Failed(_))));
         assert!(matches!(sync_outcome(500, r#"{"error":"boom"}"#), Err(SyncError::Failed(_))));
         assert!(matches!(sync_outcome(200, "not json"), Err(SyncError::Failed(_))));
+    }
+
+    #[test]
+    fn the_list_of_stores_is_read_plain_or_wrapped() {
+        let plain = store_rows(r#"[{"store":"a"},{"store":"b"}]"#).unwrap();
+        let wrapped = store_rows(r#"{"stores":[{"store":"a"},{"store":"b"}]}"#).unwrap();
+        assert_eq!(plain, wrapped);
+        assert_eq!(plain.len(), 2);
+        assert!(store_rows(r#"{"error":"no"}"#).is_err());
+        assert!(store_rows("3").is_err());
     }
 
     #[test]

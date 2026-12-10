@@ -129,10 +129,8 @@ fn ask_gitlexd(root: &Path) -> Daemon {
     daemon.running = true;
     let Ok(list) = gitlexd::client::stores() else { return daemon };
     let here = canonical(root);
-    let entry = list.get("stores").and_then(|s| s.as_array()).and_then(|stores| {
-        stores.iter().find(|s| {
-            s.get("folder").and_then(|f| f.as_str()).is_some_and(|f| canonical(Path::new(f)) == here)
-        })
+    let entry = list.iter().find(|s| {
+        s.get("folder").and_then(|f| f.as_str()).is_some_and(|f| canonical(Path::new(f)) == here)
     });
     if let Some(entry) = entry {
         let text = |key: &str| entry.get(key).and_then(|v| v.as_str()).map(String::from);

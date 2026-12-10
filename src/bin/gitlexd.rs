@@ -189,9 +189,8 @@ fn status() -> i32 {
                 h["version"].as_str().unwrap_or("?")
             );
             println!("  serving {} for {} soul(s), {} syncing now", gitlexd::base_url(), h["stores"], h["syncing"]);
-            if let Ok(list) = gitlexd::client::stores()
-                && let Some(souls) = list["stores"].as_array() {
-                    for s in souls {
+            if let Ok(souls) = gitlexd::client::stores() {
+                    for s in &souls {
                         let synced = s["synced_to"].as_str().map(|x| x[..8.min(x.len())].to_string());
                         let state = if s["syncing"].as_bool() == Some(true) {
                             "syncing".to_string()

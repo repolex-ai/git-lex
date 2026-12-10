@@ -78,9 +78,9 @@ them is listed but cannot be addressed until it has both.
 | `GET /git-lex/<squad>/<username>/commits` | The commits of the default branch up to the synced one, oldest first, read from git: `[{"id": "<sha>", "ord": 1, "when": "<author date with its offset>"}]`. `ord` counts from the first commit. |
 | `GET /git-lex/<squad>/<username>/paths` | Every file at the synced commit, read from git: `[{"path": "Notes/x.md", "born": 12, "commits": 3}]`. `born` is the `ord` of the first commit that touched the path and `commits` how many did. Renames are not followed: a moved file is born at its new path. |
 | `DELETE /git-lex/<squad>/<username>` | Drop the store: close it and stop watching the repository. `git lex nuke` sends this before deleting `.lex/`. A store whose `.lex/` vanishes by any other hand is dropped by the watcher on its own. |
-| `GET /git-lex/stores` | Every store gitlexd holds: `squad`, `username`, `base` (the address everything in the store starts with), `folder`, `as_of`, and its sync state and errors. |
+| `GET /git-lex/stores` | Every store gitlexd holds, as a JSON list with one object per store: `org`, `store`, `squad`, `username`, `base` (the address everything in the store starts with), `folder`, `as_of`, and its sync state and errors. |
 | `GET /git-lex/health` | gitlexd is up; uptime, pid, number of stores. |
-| `GET /git-lex/whoami` | Who gitlexd takes the caller to be, from the `Authorization: Bearer` token it sent (the one `git lex identity token` prints). `git lex query` sends it on every query. gitlexd reads it and refuses nobody for it yet. |
+| `GET /git-lex/whoami` | Who gitlexd takes the caller to be, from the `Authorization: Bearer` token it sent (the one `git lex identity token` prints). `git lex query` sends it on every query. `enforcing` says whether the answer decides what the caller may do; see "Who may ask". |
 
 ```bash
 curl -X POST http://127.0.0.1:7880/git-lex/7r1pl3f0rc3/w4r3z/sparql \
