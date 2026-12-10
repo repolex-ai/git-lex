@@ -6,12 +6,14 @@ cargo install --git https://github.com/repolex-ai/git-lex --locked
 
 # In an existing Git repo, or create a new one:
 mkdir my-graph && cd my-graph && git init
-git lex init --kit soul          # initialize .lex/ in the repo with a domain kit
-git lex create Note "first"      # scaffold a typed document
-git lex save "my first note"     # extract + SHACL-validate + commit; nudges gitlexd
-git lex sync                     # compile committed history into the persistent store
-git lex sparql "SELECT * WHERE { ?s ?p ?o } LIMIT 10"  # query via gitlexd (auto-starts if needed)
-git lex direct "SELECT * WHERE { ?s ?p ?o } LIMIT 10" # query working tree in memory
+git lex init --kit soul --org local --store nova   # set up .lex/ with the soul kit
+git lex status                                     # check the setup
+git lex create note first-idea                     # scaffold a typed document
+git lex save "my first note"                       # extract + SHACL-validate + commit; nudges gitlexd
+git lex sync                                       # compile committed history into the store
+git lex sparql "SELECT * WHERE { ?s ?p ?o } LIMIT 10"   # SPARQL you type, through gitlexd
+git lex direct "SELECT * WHERE { ?s ?p ?o } LIMIT 10"   # the working tree, in memory
+git lex query '<soul/Query/soul-kit-recent>'            # a stored query, by its id
 ```
 
 ---
@@ -27,7 +29,7 @@ git lex direct "SELECT * WHERE { ?s ?p ?o } LIMIT 10" # query working tree in me
 * [History](using/history.md) — Query the graph as it stood at any commit.
 * [gitlexd](using/gitlexd.md) — The local service that syncs every repository's graph and answers queries, with its HTTP endpoint.
 * [Exporting the graph](using/export-spine.md) — Write the semantic index as one TSV spine for LLM context caches.
-* [Kits](using/kits.md) — Installing and updating the vocabulary packs that define document types.
+* [Kits](using/kits.md) — Where kits come from, and installing and updating the vocabulary packs that define document types.
 
 ### Kit development
 

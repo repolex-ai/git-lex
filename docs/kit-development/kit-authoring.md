@@ -45,7 +45,15 @@ pre-migration kits; see "The shape every kit follows" below.)
 
 The kit's **short name** comes from the repo name: `git-lex-kit-soul` → `soul`.
 Its SPARQL prefix and namespace come from the prefix declaration in its own
-TTL.
+TTL. A short name given on the command line (`git lex kit-add copia`) means
+the repo `repolex-ai/git-lex-kit-<name>`; a kit kept anywhere else is named
+as `org/repo`.
+
+**`main` is the release.** git-lex downloads a kit from GitHub at the tip of
+its `main` branch, at `init`, `kit-add` and every `kit-update`, and overwrites
+the files it ships. A push to `main` therefore reaches every repository that
+has the kit at its next `kit-update`. Develop on a branch and merge when it is
+ready. Pinning a repository to a kit release is planned but not available yet.
 
 `kit.yml` at the kit root declares the fields git-lex reads:
 
