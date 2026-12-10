@@ -79,7 +79,7 @@ fn installed_ontologies(root: &Path) -> Vec<(String, String)> {
     crate::installed_kit_specs(root)
         .into_iter()
         .map(|spec| {
-            let name = if spec == crate::BASE_KIT {
+            let name = if crate::is_base_kit(root, &spec) {
                 crate::BASE_ONTOLOGY_FOLDER.to_string()
             } else {
                 crate::resolve_kit_spec(&spec).2
@@ -300,7 +300,7 @@ fn build_model(root: &Path) -> Model {
         });
     }
 
-    let main_kit = installed.iter().map(|(spec, name)| (spec.as_str(), name)).find(|(spec, _)| *spec != crate::BASE_KIT).map(|(_, n)| n.clone());
+    let main_kit = installed.iter().map(|(spec, name)| (spec.as_str(), name)).find(|(spec, _)| !crate::is_base_kit(root, spec)).map(|(_, n)| n.clone());
     Model { prefixes, universals: universals.into_values().collect(), classes, main_kit }
 }
 

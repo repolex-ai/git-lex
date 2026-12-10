@@ -55,7 +55,13 @@ repository at its next `kit-update`. To hold a kit where it is, give it a
 ref: `git lex kit-update <kit> --to <tag, branch or commit>` checks that the
 kit's repository has it, writes `<kit>@<ref>` into `.lex/repo.yml`, and
 installs it. A kit held at a tag or commit is not fetched again until you
-move it; `--to main` follows `main` again. The base kit cannot be held yet.
+move it; `--to main` follows `main` again.
+
+The base kit is not listed in `.lex/repo.yml` unless you say otherwise: it
+is `repolex-ai/git-lex-kit-base`, following `main`. `git lex kit-update base
+--to <ref>` holds it at a ref by adding a `base_kit:` line, and a
+`base_kit: your-org/your-fork` line makes a fork of the base kit this
+repository's base kit.
 
 ---
 
