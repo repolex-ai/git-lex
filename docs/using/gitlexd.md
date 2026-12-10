@@ -88,7 +88,7 @@ them is listed but cannot be addressed until it has both.
 | `GET /git-lex/whoami` | Who gitlexd takes the caller to be, from the `Authorization: Bearer` token it sent (the one `git lex identity token` prints). `git lex query` sends it on every query. `enforcing` says whether the answer decides what the caller may do; see "Who may ask". |
 
 ```bash
-curl -X POST http://127.0.0.1:7880/git-lex/7r1pl3f0rc3/w4r3z/sparql \
+curl -X POST http://127.0.0.1:7880/git-lex/mysquad/alice/sparql \
   -H "Content-Type: application/sparql-query" \
   --data "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
 ```

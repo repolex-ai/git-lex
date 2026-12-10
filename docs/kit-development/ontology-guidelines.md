@@ -29,7 +29,7 @@ person who reads the graph after you. So:
   Hyphens are legal (`git-lex:` is valid Turtle).
 - **Instance IRIs** are class-in-path, no base word:
   `https://repolex.ai/<app>/<Class>/<instanceId>` — e.g.
-  `https://repolex.ai/copia/Being/w4r3z`. The a-box is the t-box minus
+  `https://repolex.ai/copia/Being/alice`. The a-box is the t-box minus
   `ontology/`.
 
 ### Banned Words
