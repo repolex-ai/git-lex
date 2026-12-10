@@ -206,10 +206,16 @@ pub(crate) fn cmd_create(
     // argument exists — and the exists-collision goes through `fail` (exit 1),
     // so two id-less creates can no longer fight quietly over one file.
     let id_str = instance_id.unwrap_or("untitled");
-    let slug = id_str
-        .to_lowercase()
-        .replace(' ', "-")
-        .replace(|c: char| !c.is_alphanumeric() && c != '-', "");
+    // The slug is the id: it names the file and fills the frontmatter, so
+    // the two always agree and the address stays valid inside `<...>`.
+    let slug = slug_of(id_str);
+    if slug.is_empty() {
+        return Err(fail("bad-id", format!(
+            "The id \"{}\" has no letters or digits, so it makes no filename. \
+             Give an id with at least one letter or digit. Nothing was created.",
+            id_str
+        )));
+    }
 
     let folder_base = kit_config_str(&kit, "folder base");
     let type_dir = if let Some(ref base) = folder_base {
@@ -273,7 +279,7 @@ pub(crate) fn cmd_create(
 
         // Auto-fill the classId property from the instance ID
         if prop_name == &class_id_field && instance_id.is_some() {
-            fm.push_str(&format!("{}: \"{}\"{}\n", key, id_str, comment_suffix));
+            fm.push_str(&format!("{}: \"{}\"{}\n", key, slug, comment_suffix));
         } else if prop_name == "id" && instance_id.is_some() {
             // The UNIVERSAL id (git-lex:id, Rob-ruled 2026-08-21): the
             // Thing's full address, pre-filled in final form. Scaffolded
@@ -282,7 +288,7 @@ pub(crate) fn cmd_create(
             // the fleet migrates and the kits deprecate them.
             fm.push_str(&format!(
                 "{}: <{}/{}/{}>{}\n",
-                key, short, class_name, id_str, comment_suffix
+                key, short, class_name, slug, comment_suffix
             ));
         } else if prop_name == "author" && let Some(author) = &author {
             // Who is writing, and on what model when that can be read.
@@ -321,7 +327,7 @@ pub(crate) fn cmd_create(
             "path": display_path,
             "uri": uri,
             "class": format!("{}:{}", short, class_name),
-            "id": id_str,
+            "id": slug,
         });
         println!("{}", serde_json::to_string(&out).unwrap());
     } else {
@@ -334,6 +340,9 @@ pub(crate) fn cmd_create(
             println!("⚠  No id given — defaulted to \"untitled\".");
             println!("   Next time:  git lex create {} <id>   (the id becomes the filename and the {} value)", doctype, class_id_field);
             println!();
+        }
+        if slug != id_str {
+            println!("The id \"{}\" became \"{}\" (ids are lowercase letters, digits and dashes).", id_str, slug);
         }
         println!("Created: {}", display_path);
         // Class-level annotations, one lookup for both: the rdfs:comment
@@ -405,6 +414,34 @@ fn lower_first(name: &str) -> String {
     match chars.next() {
         Some(first) => first.to_lowercase().collect::<String>() + chars.as_str(),
         None => String::new(),
+    }
+}
+
+/// `My Idea` → `my-idea`: lowercase, spaces to dashes, every other
+/// character that is not a letter, digit or dash dropped. Empty when
+/// nothing is left.
+fn slug_of(id: &str) -> String {
+    id.to_lowercase()
+        .replace(' ', "-")
+        .replace(|c: char| !c.is_alphanumeric() && c != '-', "")
+}
+
+#[cfg(test)]
+mod slug_of_tests {
+    use super::slug_of;
+
+    #[test]
+    fn lowercases_dashes_spaces_and_drops_other_symbols() {
+        assert_eq!(slug_of("My Idea"), "my-idea");
+        assert_eq!(slug_of("day-7"), "day-7");
+        assert_eq!(slug_of("What's next?"), "whats-next");
+        assert_eq!(slug_of("a/b.c"), "abc");
+    }
+
+    #[test]
+    fn an_id_of_only_symbols_leaves_nothing() {
+        assert_eq!(slug_of("?!/."), "");
+        assert_eq!(slug_of(""), "");
     }
 }
 
