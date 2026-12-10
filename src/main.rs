@@ -202,6 +202,12 @@ enum Commands {
     /// command exists for refreshing without a sync. Cache upload is NOT
     /// git-lex's job: pythia is spawned after each write when installed.
     ExportSpine,
+    /// Build the history graph: every statement the repository has held,
+    /// with the commit it appeared in and the commit it left in.
+    ///
+    /// Sync does not build it. It goes into a store of its own under
+    /// `.lex/_ignore/history/`, and a later run adds only the new commits.
+    HistoryGraph,
     /// List all document classes defined across the repo's installed shapes
     ///
     /// Walks `.lex/ontology/` across every installed kit — so `list` sees
@@ -455,6 +461,7 @@ fn run(command: Commands) -> Outcome {
         Commands::KitRemove { kit, force } => kit_cmds::cmd_kit_remove(kit, force),
         Commands::Sync { rebuild } => cmd_sync(rebuild),
         Commands::ExportSpine => export_spine::cmd_export_spine(),
+        Commands::HistoryGraph => git_lex::history_graph::cmd_history_graph(),
         Commands::Soul { command } => match command {
             SoulCommands::Session { json } => session::cmd_session(json),
             SoulCommands::Voice { message, list } => voice::cmd_voice(message.as_deref(), list),

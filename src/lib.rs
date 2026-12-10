@@ -15,6 +15,7 @@ pub mod git2_nquads;
 pub mod walkcache;
 pub mod extraction;
 pub mod export_spine;
+pub mod history_graph;
 pub mod context;
 pub mod spo_events;
 pub mod soul_md;
