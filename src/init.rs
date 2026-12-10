@@ -396,15 +396,6 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
         )?;
     }
 
-    // Print summary
-    println!("Initialized .lex/ in {}", root.display());
-    println!();
-    println!("  .lex/repo.yml     — repo config (kit: {})", kit_spec);
-    println!("  .lex/extract/     — extraction sidecars");
-    println!("  .lex/ontology/    — upper ontologies");
-    println!("  .lex/kit/         — installed kit");
-    println!();
-
     // Pre-commit hook: extract + validate on every commit. This IS the
     // enforcement gate — if it can't be installed, saying so loudly beats
     // a repo that silently never validates.
@@ -434,7 +425,7 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
 
     // Register this repo in the machine-level registry (~/.lex/repos)
     registry_add(&root);
-    Ok(Report {
+    let report = Report {
         path: root.display().to_string(),
         address: git_lex::store_root_at(&root),
         kits: git_lex::installed_kit_specs(&root).iter().map(|spec| resolve_kit_spec(spec).2).collect(),
@@ -442,7 +433,29 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
         org: store_org,
         store: store_name,
         kit: kit_short,
-    })
+    };
+    println!("\n{}", closing_message(&report));
+    Ok(report)
+}
+
+/// The last thing init prints: which store this folder now is, and the
+/// first commands to run in it. A soul can hold a note; any other store is
+/// pointed at the list of what it can hold, since its kit decides that.
+fn closing_message(r: &Report) -> String {
+    let first = if r.is_soul {
+        "git lex create note first-note"
+    } else {
+        "git lex create --list      (the kinds of document this store holds)"
+    };
+    format!(
+        "This folder is now the store {org}/{store}.\n  \
+         Address: {address}\n  \
+         Kit:     {kit}\n\
+         Next: {first}\n      \
+         git lex save \"my first note\"\n      \
+         git lex status        (checks the setup at any time)",
+        org = r.org, store = r.store, address = r.address, kit = r.kit,
+    )
 }
 
 // ─── init steps (extracted from cmd_init — review #12: the 582-line
@@ -532,7 +545,6 @@ fn name_the_store(root: &std::path::Path, org_flag: Option<&str>, store_flag: Op
     }
     git_lex::soul_md::write_store_names(root, &org, &store)
         .map_err(|e| Failure::new(format!("fatal: could not write the store's names to .lex/repo.yml: {e}")))?;
-    println!("This folder is the store {org}/{store}.");
     Ok((org, store))
 }
 
@@ -898,4 +910,37 @@ fn record_identity(root: &std::path::Path, repo_yml_path: &std::path::Path) -> O
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod closing_message_tests {
+    use super::*;
+
+    fn report(is_soul: bool) -> Report {
+        Report {
+            path: "/tmp/notes".into(),
+            org: "local".into(),
+            store: "notes".into(),
+            kit: if is_soul { "soul".into() } else { "base".into() },
+            kits: vec!["base".into()],
+            is_soul,
+            address: "https://repolex.ai/local/notes/".into(),
+        }
+    }
+
+    #[test]
+    fn names_the_store_and_the_first_commands() {
+        let text = closing_message(&report(true));
+        assert!(text.starts_with("This folder is now the store local/notes.\n"), "{text}");
+        assert!(text.contains("  Address: https://repolex.ai/local/notes/\n"), "{text}");
+        assert!(text.contains("Next: git lex create note first-note\n"), "{text}");
+        assert!(text.ends_with("git lex status        (checks the setup at any time)"), "{text}");
+    }
+
+    #[test]
+    fn a_store_that_is_not_a_soul_is_pointed_at_its_types() {
+        let text = closing_message(&report(false));
+        assert!(text.contains("Next: git lex create --list"), "{text}");
+        assert!(!text.contains("create note"), "{text}");
+    }
 }
