@@ -1425,7 +1425,7 @@ mod validate_piece_tests {
     fn any_violation_fails_the_run() {
         let start = Instant::now();
         assert!(report_validation(&ValidationTally { files: 3, ..Default::default() }, start));
-        let failed = ValidationTally { files: 3, violations: 1, failed: vec!["a.md".into()] };
+        let failed = ValidationTally { files: 3, violations: 1, failed: vec!["a.md".into()], unchanged: 5 };
         assert!(!report_validation(&failed, start));
     }
 }
