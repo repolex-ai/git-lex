@@ -1401,12 +1401,30 @@ pub fn split_kit_ref(spec: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Whether `name` can be a kit's short name: a lowercase word, with digits
-/// and dashes after the first letter. The name becomes a folder under
-/// `.lex/ontology/` and a part of every key the kit's documents carry.
+/// Whether `name` can be a kit's short name: lowercase letters, digits and
+/// single dashes, starting with a letter and not ending in a dash
+/// (`soul`, `git-lex`). The name becomes a folder under `.lex/ontology/`
+/// and a part of every key the kit's documents carry.
 pub fn is_kit_name(name: &str) -> bool {
     name.starts_with(|c: char| c.is_ascii_lowercase())
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+#[cfg(test)]
+mod kit_name_tests {
+    use super::is_kit_name;
+
+    #[test]
+    fn a_kit_name_is_a_lowercase_word_with_single_dashes() {
+        for good in ["soul", "git-lex", "copia2", "a"] {
+            assert!(is_kit_name(good), "{good}");
+        }
+        for bad in ["", "Soul", "2soul", "-soul", "soul-", "so--ul", "so ul", "so/ul", "so.ul", "soul@v1"] {
+            assert!(!is_kit_name(bad), "{bad}");
+        }
+    }
 }
 
 /// The `name:` an installed kit declares in its kit.yml, when it is usable
