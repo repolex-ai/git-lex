@@ -988,17 +988,13 @@ pub const ONEGRAPH_RETRACTED_IN: &str = "https://repolex.ai/ontology/git-lex/ret
 /// Turtle form:
 ///
 /// ```text
-/// s p o .                                        # base fact, asserted standalone
 /// <reifier> rdf:reifies         <<( s p o )>> .
 /// <reifier> git-lex:assertedIn  <Commit/SHA> .   (op == '+')
 /// <reifier> git-lex:retractedIn <Commit/SHA> .   (op == '-')
 /// ```
 ///
-/// The standalone base fact is what makes "what is true now" a PLAIN triple
-/// query (`?s ?p ?o`) instead of forcing every reader through the reification.
-/// Because the store is set-semantic, a fact re-added after removal collapses to
-/// one base triple — but each add/remove still gets its own reified event, so
-/// the temporal history is complete and derivable.
+/// Each add and each remove gets its own reified event, so the temporal
+/// history is complete and derivable.
 ///
 /// Events carry NO base fact — the base (plain-triple) layer is maintained
 /// separately by the walk engine as true final state (insert on net-assert,

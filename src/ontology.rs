@@ -303,17 +303,13 @@ fn kit_shapes_path(kit: &str) -> Option<PathBuf> {
 // ─── Public API (runtime reads) ──────────────────────────────
 
 /// Get the TTL prefix name for a kit, preferring the actual prefix declared
-/// in the shapes file. Falls back to a built-in alias, then the short name.
+/// in the shapes file. Falls back to the short name.
 pub fn get_kit_prefix_name(kit_name: &str) -> String {
     let parsed = parse_kit_shapes(kit_name);
     if !parsed.prefix_name.is_empty() {
         return parsed.prefix_name.clone();
     }
-    match kit_name {
-        "claude-code" => "cc".to_string(),
-        "lex-lab" => "lab".to_string(),
-        other => other.to_string(),
-    }
+    kit_name.to_string()
 }
 
 /// Get the namespace IRI declared for the kit prefix in its shapes file.

@@ -267,13 +267,9 @@ pub(crate) fn emit_class_templates(kit_name: &str, root: &std::path::Path, creat
     let folder_base = kit_config_str(kit_name, "folder base");
     let mut templates_updated = 0usize;
     for (type_name, properties) in &kit_types {
-        // Foldered gate — the shared predicate (foldered AND NOT
-        // deprecated, #74). Testing `foldered` alone here would agree with
-        // the audit only while no kit leaves `foldered` on a deprecated
-        // class; one slip would rebuild the retired folder AND write a
-        // fresh template into it at every kit-update. The quiet default
-        // stays graph-only, so vocabulary classes never litter empty
-        // folders.
+        // Foldered gate: the one shared predicate (#74), so this and the
+        // folder audit cannot disagree. The default is graph-only, so
+        // vocabulary classes never litter empty folders.
         if !ontology::class_gets_folder(kit_name, type_name) {
             continue;
         }
@@ -369,8 +365,8 @@ pub(crate) fn emit_class_templates(kit_name: &str, root: &std::path::Path, creat
 /// Order matters: base first (carries shared scaffold/ontology), then
 /// domain, then optionals (alphabetical for determinism in output).
 ///
-/// If `target` is provided, returns only that one kit (still validated
-/// against installed-kit list — refuses to update a kit that isn't here).
+/// A `target` is checked against the installed kits, and a kit that is not
+/// installed is refused, but it does not shorten the list.
 pub(crate) fn collect_kits_for_update(root: &std::path::Path, target: Option<&str>) -> Outcome<Vec<String>> {
     let all = git_lex::installed_kit_specs(root);
     match target {
@@ -450,31 +446,17 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
         hold_kit_at(&root, kit_arg.as_deref(), at)?;
     }
 
-    // TWO SCOPES, and they are NOT the same one (#102). They are kept as two
-    // named bindings: with one list doing both jobs, a narrowing meant for
-    // the network would silently narrow a local rebuild.
-    //
-    //   FETCH scope — narrowed by the argument. Downloading is per-kit,
-    //   remote and expensive, and "just refresh copia" is a reasonable ask.
-    //
-    //   REBUILD scope — ALWAYS every installed kit, whatever the argument.
-    //   Shapes and templates are derived from the installed payloads, and
-    //   converge_ontology_mirror below rewrites .lex/ontology/ for EVERY kit
-    //   as an exact mirror of its payload — which by design does not contain
-    //   the derived -shapes.ttl. So every kit's shapes are deleted on every
-    //   run and must be rebuilt on every run. Rebuilding only the fetched kit
-    //   would leave the others with no shapes at all.
-    //
-    // That is not merely cosmetic. The typed-literal map is parsed out of
-    // the generated shape files (ontology.rs get_property_datatypes_all_kits),
-    // so a kit with no shapes emits its literals UNTYPED — and an untyped
-    // literal does not match the typed one it should replace, so the retract
-    // never fires and the property ends up holding two contradictory values.
-    // Restoring the shapes does not heal it; only a full store rebuild does.
-    //
-    // THE RULE: an argument may narrow what you FETCH; it must never narrow
-    // what you REBUILD. Same scope rule as #28 (reaping hooks from a partial
-    // kit set).
+    // Every installed kit is fetched and every installed kit is rebuilt,
+    // whether or not one was named. The rebuild can never be narrower than
+    // that: converge_ontology_mirror below rewrites .lex/ontology/ for every
+    // kit as an exact mirror of its payload, which does not contain the
+    // derived -shapes.ttl, so every kit's shapes are deleted on every run and
+    // must be rebuilt on every run. A kit left without shapes emits its
+    // literals untyped (the typed-literal map is parsed out of the shape
+    // files), an untyped literal does not match the typed one it should
+    // replace, and the property ends up holding two values until the store
+    // is rebuilt in full. The two lists are kept as two names so that a
+    // change to what is fetched cannot narrow what is rebuilt (#102).
     let kits_to_fetch = collect_kits_for_update(&root, kit_arg.as_deref())?;
     let all_installed_kits = collect_kits_for_update(&root, None)?;
 

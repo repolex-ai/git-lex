@@ -1,4 +1,4 @@
-//! `git lex session` — Inspect active soul session attestation, genesis SHA, and substrate.
+//! `git lex soul session` — Inspect active soul session attestation, genesis SHA, and substrate.
 
 use serde_json::json;
 use git_lex::{require_git_root, Failure, Outcome};
