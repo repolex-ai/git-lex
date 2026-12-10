@@ -45,7 +45,7 @@ pub fn running() -> bool {
 /// one at the same moment cannot produce two daemons: gitlexd binds its
 /// port before it does anything else, and the copy that loses the bind
 /// exits. Both callers then wait here for the one that won
-/// (goodlux, 2026-09-22: `git lex query` starts gitlexd when it must, and
+/// (per goodlux: `git lex query` starts gitlexd when it must, and
 /// there is never more than one).
 pub fn ensure_running() -> Result<(), String> {
     if running() {

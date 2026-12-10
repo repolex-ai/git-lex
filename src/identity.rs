@@ -1,7 +1,6 @@
 //! Agent identity: one Ed25519 key per agent.
 //!
-//! Design B of subtexture/docs/git-lex/2026_11_15_AGENT_IDENTITY_TOKEN_DESIGN.md
-//! (chosen by goodlux, 2026-11-15). Each agent holds one key pair:
+//! Each agent holds one key pair (per goodlux):
 //!
 //! - the private half is in the agent's own folder, in the part git never
 //!   commits: `.lex/_ignore/identity/key` (an OpenSSH key file, so git can
@@ -34,14 +33,14 @@ use std::path::{Path, PathBuf};
 pub const AUDIENCE: &str = "subtexture";
 /// How long a token made here lasts: seven days. A token handed to a
 /// queue (a render waiting in Horae) has to still be good when the work is
-/// finally done, days later if the machine was off. Long on purpose while
-/// the stack is being built; to be shortened again (goodlux, 2026-11-21).
+/// finally done, days later if the machine was off. Long on purpose (per
+/// goodlux); it is meant to be shortened once the stack is settled.
 pub const TOKEN_LIFETIME_SECS: u64 = 7 * 86_400;
 /// How long a token made on this machine lasts: `token_lifetime_secs` in
 /// `~/.lex/identity/policy.json` when that file gives one, else
 /// `TOKEN_LIFETIME_SECS`. The file is the one tessera reads its limits from
 /// at every check, so the length of a token is changed by editing it, with
-/// no program rebuilt (goodlux, 2026-11-21). A value no checker here would
+/// no program rebuilt. A value no checker here would
 /// accept is not used.
 pub fn token_lifetime(host: &Path) -> u64 {
     std::fs::read_to_string(host.join("policy.json"))
@@ -104,7 +103,7 @@ pub fn owner_path(host: &Path) -> PathBuf {
 }
 
 /// The owner of this machine: the one identity that is a person's, not an
-/// agent's (goodlux, 2026-11-16). A person is identified exactly as an agent
+/// agent's. A person is identified exactly as an agent
 /// is, by a repo, its first commit and a key; this record is what tells the
 /// two apart. Services read it to answer "may this caller read a store that
 /// is not its own": the owner may read every store on the machine.
@@ -189,7 +188,7 @@ const RESERVED_NAMES: &[&str] = &["ontology", "subtexture", "soul", "copia", "pa
 
 /// One word of lowercase letters and digits, with at least one letter that
 /// is not a hex digit, so a name can never be read as the start of a first
-/// commit (goodlux, 2026-11-18).
+/// commit.
 pub fn valid_username(name: &str) -> bool {
     !name.is_empty()
         && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -335,7 +334,7 @@ pub struct Entry {
 impl Entry {
     /// The agent's address: what its tokens and grants carry in `sub`, and
     /// what its SOUL.md says in `soul.Soul.id`. Named by username once it
-    /// has one (goodlux, 2026-11-19), by first commit until then.
+    /// has one (per goodlux), by first commit until then.
     ///
     /// With a squad as well it is the address the agent's own store gives
     /// its Soul: `https://repolex.ai/{squad}/{username}/soul/Soul/{username}`.

@@ -115,9 +115,9 @@ fn local_name_in(namespace: &str, iri: &str) -> String {
 ///
 /// Ordering: properties come out ORDER BY path IRI, which is exactly the
 /// order shape generation writes them (`shacl.rs` orders property blocks by
-/// prop IRI), so template prop order is unchanged. Classes come out ORDER BY
-/// class IRI (alphabetical); the old line scanner returned file order, which
-/// was itself arbitrary store-iteration order at generation time.
+/// prop IRI), so template prop order follows the file. Classes come out
+/// ORDER BY class IRI (alphabetical); file order is not used, because it is
+/// arbitrary store-iteration order at generation time.
 fn parse_shape_file(content: &str, short_hint: &str) -> ShapeFile {
     let mut out = ShapeFile::default();
 
@@ -209,8 +209,7 @@ fn parse_shape_file(content: &str, short_hint: &str) -> ShapeFile {
         if let Some(Term::NamedNode(nk)) = s.get("nodeKind")
             && nk.as_str() == SH_IRI { prop.is_iri = true; }
         if let Some(Term::NamedNode(dt)) = s.get("datatype") {
-            // xsd:integer → "integer"; non-XSD datatypes stay untyped,
-            // matching the old scanner.
+            // xsd:integer → "integer"; non-XSD datatypes stay untyped.
             if let Some(local) = dt.as_str().strip_prefix(XSD_NS) {
                 prop.datatype = Some(local.to_string());
             }
@@ -229,20 +228,20 @@ fn parse_shape_file(content: &str, short_hint: &str) -> ShapeFile {
 /// Parse the kit's own shapes file.
 ///
 /// Memoized (#90). `frontmatter_to_turtle` asks four separate questions of
-/// this per FILE — prefix, namespace, object properties, datatypes — and each
-/// one used to re-read and re-parse the shapes TTL from disk.
+/// this per FILE — prefix, namespace, object properties, datatypes — and
+/// without the memo each one re-reads and re-parses the shapes TTL from disk.
 ///
 /// Fingerprinted on the shapes file's (len, mtime) rather than cached
 /// outright: `kit-update` REGENERATES shapes inside a single process and then
 /// reads them back, so a plain cache would hand the pre-regeneration shapes to
-/// everything downstream. That is the stale-derived-state failure #102 was
-/// about, and it is not worth re-introducing to save a stat call.
+/// everything downstream. That is the stale-derived-state failure of #102,
+/// and it is not worth risking to save a stat call.
 fn parse_kit_shapes(kit: &str) -> std::sync::Arc<ShapeFile> {
     use std::sync::{Arc, Mutex, OnceLock};
     type Fingerprint = Option<(u64, Option<std::time::SystemTime>)>;
     // Shared, not copied: the emitters ask for a kit's classes once per
-    // sidecar line, and cloning every parsed shape on each ask was most of
-    // a full walk's time (#15).
+    // sidecar line, and cloning every parsed shape on each ask would be
+    // most of a full walk's time (#15).
     type Memo = HashMap<String, (Fingerprint, Arc<ShapeFile>)>;
     static MEMO: OnceLock<Mutex<Memo>> = OnceLock::new();
 
@@ -330,11 +329,12 @@ pub fn get_object_properties(kit: &str) -> HashSet<String> {
     for shape in &parsed.shapes {
         for p in &shape.props {
             if p.is_iri {
-                // Kit+class-qualified key (Rob-ruled 2026-07-21):
+                // Kit+class-qualified key (per goodlux):
                 // "{kit}/{Class}/{prop}". Each kit's and class's OWN
-                // declaration governs its values — a bare-name pool let one
-                // kit's declaration silently rewrite another's (soul:source
-                // prose was comma-split as copia:source lineage edges).
+                // declaration governs its values — a bare-name pool would
+                // let one kit's declaration silently rewrite another's
+                // (soul:source prose comma-split as copia:source lineage
+                // edges).
                 out.insert(format!("{}/{}/{}", prefix, shape.class_name, p.name));
             }
         }
@@ -345,20 +345,19 @@ pub fn get_object_properties(kit: &str) -> HashSet<String> {
 /// `"{kit}/{Class}/{prop}"` → the property's DECLARED IRI, for every installed
 /// kit.
 ///
-/// The emitter used to build a predicate by gluing the document's own kit
-/// namespace onto the key's property segment. That was correct for exactly as
-/// long as every property a class carried was declared by that class's own kit
-/// — true until `git-lex:Thing` (#104). After it, the ruled key
-/// `soul.Note.title` would have emitted `.../ontology/soul/title` while the
-/// property is declared at `.../ontology/git-lex/title`: a fact on an IRI no
-/// ontology declares, fleet-wide, breaking the one rule everything else here
-/// enforces.
+/// Building a predicate by gluing the document's own kit namespace onto the
+/// key's property segment is correct only while every property a class
+/// carries is declared by that class's own kit. Inheritance from
+/// `git-lex:Thing` (#104) breaks that: the key `soul.Note.title` would emit
+/// `.../ontology/soul/title` while the property is declared at
+/// `.../ontology/git-lex/title`: a fact on an IRI no ontology declares,
+/// breaking the one rule everything else here enforces.
 ///
-/// So the predicate IRI now comes from the SHAPES, which record what the
+/// So the predicate IRI comes from the SHAPES, which record what the
 /// ontology actually declared (including the inheritance walk), instead of
 /// from a naming convention re-derived at the call site. Declare once, derive
 /// the rest. Keys that no kit declares are absent here and fall back to the
-/// old construction, which is what the undeclared-key warning already covers.
+/// glued construction, which is what the undeclared-key warning covers.
 pub fn get_property_iris_all_kits() -> HashMap<String, String> {
     let mut out = HashMap::new();
     for path in all_shape_files() {
@@ -404,11 +403,10 @@ pub fn get_property_datatypes(kit: &str) -> HashMap<String, String> {
 /// frontmatter triples so a property declared in an optional kit (e.g.
 /// `copia:firstVisited` typed `xsd:date`) still gets the typed-literal tag.
 ///
-/// Keys are kit+class-qualified — "{kit}/{Class}/{prop}" (Rob-ruled
-/// 2026-07-21) — so same-named properties in different kits/classes can
-/// never collide. (The old bare-name pool was last-writer-wins; the
-/// collision it "documented before introducing" arrived with copia:source
-/// v0.15 and silently rewrote soul:source's behavior.)
+/// Keys are kit+class-qualified — "{kit}/{Class}/{prop}" (per goodlux) —
+/// so same-named properties in different kits/classes can never collide.
+/// (A bare-name pool is last-writer-wins: copia:source would silently
+/// rewrite soul:source's behavior.)
 pub fn get_property_datatypes_all_kits() -> HashMap<String, String> {
     let mut out = HashMap::new();
     for path in all_shape_files() {
@@ -439,10 +437,9 @@ pub fn get_property_datatypes_all_kits() -> HashMap<String, String> {
 /// This is the index the undeclared-key warning must consult. The datatype
 /// map cannot serve that job: the shapes generator deliberately omits
 /// `sh:datatype` for xsd:string properties, so every declared string
-/// property (soulId, journalId, emojimood — most of every kit) was
-/// invisible to a `prop_datatypes` membership test and false-warned as
-/// "not declared" on every save (412 warnings in one W4R3Z run,
-/// found 2026-08-01).
+/// property (soulId, journalId, emojimood — most of every kit) is
+/// invisible to a `prop_datatypes` membership test and would be
+/// false-warned as "not declared" on every save.
 pub fn get_declared_properties_all_kits() -> std::collections::HashSet<String> {
     let mut out = std::collections::HashSet::new();
     for path in all_shape_files() {
@@ -529,7 +526,7 @@ pub fn get_kit_types(kit: &str) -> Vec<(String, Vec<(String, String, bool, Strin
 /// Brief" on `relatedToId` is its own property shape with the same path).
 /// A caller listing a class's properties wants each property once, or
 /// `git lex create` writes the key once per restriction and the new document
-/// is refused at save for repeating it (found by th34, 2026-11-18).
+/// is refused at save for repeating it.
 ///
 /// The entries are merged: the first one's place in the list; a reference if
 /// any says so; required if any says so; the first comment that is not empty
@@ -555,15 +552,14 @@ fn one_entry_per_property(listed: impl Iterator<Item = (String, String, bool, St
 
 /// Resolve a frontmatter class segment against the kit's declared classes.
 ///
-/// This is the single validation point that closes the B1 casing footgun
-/// (Day 38): two type-emitters (`nquad.rs` and `extraction.rs`) used to
-/// disagree on case — one passed the segment through verbatim, the other
-/// capitalized the first letter as a *guess* (`cameraangle` → `Cameraangle`,
-/// not the real `CameraAngle`). A lowercase `soul.memory.*` frontmatter thus
-/// emitted a phantom `soul:memory` type and the canonical query
-/// `?m a soul:Memory` silently returned zero rows. Both emitters now call
-/// THIS, so there is one rule, anchored to the ontology the code already
-/// parses (`get_kit_types`).
+/// This is the single validation point for class casing. Two type-emitters
+/// (`nquad.rs` and `extraction.rs`) each need the class name; if either
+/// passed the segment through verbatim or capitalized the first letter as a
+/// *guess* (`cameraangle` → `Cameraangle`, not the real `CameraAngle`), a
+/// lowercase `soul.memory.*` frontmatter would emit a phantom `soul:memory`
+/// type and the canonical query `?m a soul:Memory` would silently return
+/// zero rows. Both emitters call THIS, so there is one rule, anchored to
+/// the ontology the code already parses (`get_kit_types`).
 ///
 /// INFALLIBLE by design. It answers "what class does this line name?", which
 /// is a question about the line, not about the ontology. Every caller either
@@ -619,9 +615,9 @@ pub fn resolve_class_segment(
             // retired, or one from a kit this repo does not install, still
             // names the type its documents were authored under, so it passes
             // through verbatim and its facts land on the Thing plane like any
-            // other. Refusing here is what used to erase a retired class's
-            // whole history at rebuild, and what forced kits to keep dead
-            // classes declared to buy replay back.
+            // other. Refusing here would erase a retired class's whole
+            // history at rebuild, and force kits to keep dead classes
+            // declared to buy replay back.
             if warn {
                 eprintln!(
                     "warning: {context}: the key prefix `{kit}.{class_seg}.` names a \
@@ -640,13 +636,13 @@ pub fn resolve_class_segment(
 }
 
 /// The pure decision behind `resolve_class_segment`, split out so the casing
-/// rule is unit-testable without touching disk (B1 regression, Day 38).
+/// rule is unit-testable without touching disk.
 #[derive(Debug, PartialEq)]
 enum ClassMatch {
     /// Exact, case-correct hit — the common, healthy path.
     Exact(String),
     /// Kit declares no classes (shapes absent / property-only kit); we can't
-    /// validate, so pass the segment through unchanged (prior behavior).
+    /// validate, so pass the segment through unchanged.
     PassThrough(String),
     /// Case-only mismatch — recover to `canonical`, warn about `given`.
     CaseOnly { canonical: String, given: String },
@@ -674,8 +670,8 @@ fn resolve_class_against<S: AsRef<str>>(classes: &[S], class_seg: &str) -> Class
 /// source ontology TTL. **Opt-IN**: a class gets a scaffolded folder +
 /// `__ClassName.md` template ONLY when tagged `git-lex:foldered true`.
 /// Absent (or false) = graph-only, no folder — the quiet default never
-/// litters empty folders for vocabulary-only classes (Rob's ruling; the
-/// old lex-o:instantiation opt-out list under-covered copia by 10 classes).
+/// litters empty folders for vocabulary-only classes (per goodlux; an
+/// opt-out list misses every class nobody remembered to add to it).
 ///
 /// Reads from the source `.ttl` (e.g. `.lex/ontology/copia/copia.ttl`),
 /// NOT the derived `-shapes.ttl` — the flag is authored OWL-side.
@@ -692,7 +688,7 @@ pub fn get_class_foldered(kit: &str, class_name: &str) -> bool {
     parse_class_foldered(&content, &short, class_name)
 }
 
-/// THE folder-contract predicate (#74; tr1p field-notes §2j): a class gets
+/// THE folder-contract predicate (#74): a class gets
 /// a folder — and templates emitted into it — iff it is `git-lex:foldered
 /// true`. The folder audit, the template emitter, init's folder scaffolding,
 /// and the cross-kit folder registry all dispatch through THIS function, so
@@ -709,7 +705,7 @@ pub fn class_gets_folder(kit: &str, class_name: &str) -> bool {
 /// Read by `git lex create` for its terminal output and by the template
 /// emitter for `__<Class>.md`. NEVER enforced: gates no save, raises no
 /// warning, absent from verify — declared law in the property's own
-/// rdfs:comment (kit-base 0.10.3), not merely convention here.
+/// rdfs:comment in the base kit, not merely convention here.
 pub struct ClassAuthoring {
     pub comment: Option<String>,
     pub guidance: Option<String>,
@@ -790,18 +786,19 @@ fn kit_namespace_of(content: &str, short: &str) -> String {
 /// property, not the shape) — the emitter pairs it with the class-
 /// qualified obj_props membership test it already does.
 ///
-/// Keyed by the property's FULL IRI (2026-08-20): a `{kit}/{prop}` key
+/// Keyed by the property's FULL IRI: a `{kit}/{prop}` key
 /// reconstructed from the AUTHORING side misses inherited properties —
 /// `soul.Note.relatedToId` authors under soul while git-lex declares the
 /// range. Consumers look up with the declared predicate IRI they already
 /// hold. The special range `git-lex:Thing` (see nquad.rs THING_CLASS_IRI)
 /// means "any Thing, any class" — the value must be the identifier form
-/// `<namespace/Class/id>`, not a bare id (Rob-ruled 2026-08-20).
+/// `<namespace/Class/id>`, not a bare id (per goodlux).
 pub fn get_reference_ranges_all_kits() -> HashMap<String, String> {
     // Memoized (#90). This reads and regex-parses EVERY installed kit's TTL,
-    // and `frontmatter_to_turtle` called it once per file — re-parsing the
-    // whole vocabulary set (280KB on a four-kit seat) for every document in
-    // the repo. Same fingerprint discipline as parse_kit_shapes: the memo is
+    // and `frontmatter_to_turtle` calls it once per file — without the memo
+    // the whole vocabulary set (hundreds of KB with several kits) is
+    // re-parsed for every document in the repo. Same fingerprint discipline
+    // as parse_kit_shapes: the memo is
     // keyed on every TTL's (path, len, mtime), so any ontology change during
     // the process invalidates it instead of going stale.
     use std::sync::{Mutex, OnceLock};
@@ -841,8 +838,8 @@ pub fn get_reference_ranges_all_kits() -> HashMap<String, String> {
 /// `"{kit}/{prop}"` → optional replacement (dcterms:isReplacedBy) for every
 /// property any installed kit declares with `owl:deprecated true`. The
 /// deprecated-key note at save consults this: a retired key EXISTS in the
-/// ontology (deprecate-never-delete keeps history replayable — the 0.9.0
-/// Friend incident), so telling the author it "does not exist" is a lie;
+/// ontology (deprecate-never-delete keeps history replayable), so telling
+/// the author it "does not exist" is a lie;
 /// it gets the deprecation teaching instead. Replacement values in the
 /// kit's own namespace are shortened to the local name.
 pub fn get_deprecated_properties_all_kits() -> HashMap<String, Option<String>> {
@@ -861,7 +858,7 @@ pub fn get_deprecated_properties_all_kits() -> HashMap<String, Option<String>> {
 /// namespace (the `conventional_kit_namespace` pattern,
 /// `https://repolex.ai/ontology/<kit>/<Name>`) → `kit:Name`; anything
 /// else stays a full IRI. A successor that moved kits (soul:Texture →
-/// copia:Texture) printed as a raw URL otherwise.
+/// copia:Texture) would print as a raw URL otherwise.
 fn shorten_successor(iri: &str, kit_ns: &str) -> String {
     if let Some(local) = iri.strip_prefix(kit_ns)
         && !local.is_empty() {
@@ -916,10 +913,9 @@ fn parse_deprecated_properties(content: &str, short: &str) -> Vec<(String, Optio
 /// can never appear in ANY shape — every shapes-derived table
 /// (declared_props, obj_props, prop_datatypes, prop_iris) is blind to it
 /// by construction. That blindness is #82: a key the ontology genuinely
-/// declares was reported to its author as nonexistent, with an instruction
-/// to report it to the kit owner. This record is read straight from the
-/// ontology TTL instead, and the emitter consults it wherever the shapes
-/// tables miss.
+/// declares would be reported to its author as nonexistent. This record is
+/// read straight from the ontology TTL instead, and the emitter consults it
+/// wherever the shapes tables miss.
 pub struct DomainOpenProp {
     /// `owl:ObjectProperty` → values resolve as references, not literals.
     pub is_object: bool,
@@ -997,14 +993,14 @@ fn parse_domain_open_properties(content: &str, short: &str) -> Vec<(String, Doma
 /// `(property_IRI, range_class_iri)` pairs; XSD ranges and properties
 /// outside the kit's own namespace are skipped.
 ///
-/// Keyed by the property's FULL IRI (2026-08-20, the range=Thing build):
-/// the old `(local_name, …)` shape forced consumers to reconstruct a
-/// `{kit}/{prop}` key from the AUTHORING kit — which misses every
-/// INHERITED property (`soul.Note.relatedToId` authors under soul, but
-/// git-lex declares the range). The ontology speaks in IRIs; consumers
-/// already hold the declared predicate IRI (via shapes/prop_iris), so the
-/// IRI is the one join that cannot mis-attribute. (#82's key-mismatch
-/// class, fixed at the table instead of per-consumer.)
+/// Keyed by the property's FULL IRI: a `(local_name, …)` shape would force
+/// consumers to reconstruct a `{kit}/{prop}` key from the AUTHORING kit —
+/// which misses every INHERITED property (`soul.Note.relatedToId` authors
+/// under soul, but git-lex declares the range). The ontology speaks in
+/// IRIs; consumers already hold the declared predicate IRI (via
+/// shapes/prop_iris), so the IRI is the one join that cannot mis-attribute
+/// (the key-mismatch class of #82, closed at the table instead of
+/// per-consumer).
 fn parse_reference_ranges(content: &str, short: &str) -> Vec<(String, String)> {
     let kit_ns = kit_namespace_of(content, short);
     let store = match crate::kit::load_ttl_str(content, &format!("{} ontology", short)) {
@@ -1096,9 +1092,8 @@ pub fn all_classes() -> Vec<(String, String, String)> {
 mod tests {
     use super::*;
 
-    /// Law-6 range parsing, pinned to tr1p's staged copia FK flip
-    /// (repolex-ai/copia train/re-anchor c4b325f): ObjectProperties with a
-    /// kit-class range parse; XSD ranges and other kits' properties skip.
+    /// Law-6 range parsing: ObjectProperties with a kit-class range parse;
+    /// XSD ranges and other kits' properties skip.
     #[test]
     fn parse_reference_ranges_pins_staged_copia_shapes() {
         let ttl = r#"
@@ -1129,7 +1124,7 @@ copia:firstVisited a owl:DatatypeProperty ; rdfs:range xsd:date .
         );
     }
 
-    /// The range=Thing declaration (Rob-ruled 2026-08-20) parses like any
+    /// The range=Thing declaration parses like any
     /// other non-XSD range — the SPECIAL meaning (identifier-form-only
     /// values) is the emitter's, not the parser's.
     #[test]
@@ -1179,8 +1174,8 @@ copia:Depictable a owl:Class ;
 
     #[test]
     fn untagged_is_graph_only() {
-        // Opt-IN: absent flag means NO folder (the inverted default —
-        // forgetting the tag never litters empty folders).
+        // Opt-IN: absent flag means NO folder (forgetting the tag never
+        // litters empty folders).
         assert!(!parse_class_foldered(KIT_COPIA_SAMPLE, "copia", "Moment"));
     }
 
@@ -1210,8 +1205,8 @@ copia:Depictable a owl:Class ;
     fn handles_kit_prefix_via_kit_path() {
         // Some namespaces use /kit/{short}/ (the actual convention for
         // copia). Make sure the prefix-detect handles that form too.
-        // (owl/rdfs prefixes declared — the fixture predates the real
-        // Turtle parse, which rightly rejects undeclared prefixes.)
+        // (owl/rdfs prefixes declared — the Turtle parse rightly rejects
+        // undeclared prefixes.)
         let ttl = r#"
 @prefix soul: <https://repolex.ai/ontology/kit/soul/> .
 @prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
@@ -1225,7 +1220,7 @@ soul:Memory a owl:Class ;
         assert!(parse_class_foldered(ttl, "soul", "Memory"));
     }
 
-    // ── equivalent spellings (goodlux, 2026-09-17) ──
+    // ── equivalent spellings ──
 
     /// A merged path lists the class's OWN spelling first; the runtime reads
     /// that head as the property's written IRI, so a pan:Node document keeps
@@ -1310,7 +1305,7 @@ soul:noteId a owl:DatatypeProperty ;
 
     // ── class authoring lookup — rdfs:comment + authoringGuidance ──
 
-    /// Fixture mirrors kit-base 0.10.3's declared shape: authoringGuidance
+    /// Fixture mirrors the base kit's declared shape: authoringGuidance
     /// as a `"""…"""` literal. The guidance body deliberately carries every
     /// character class a stanza scan would trip on — `#`, `-`, backticks,
     /// quotes, a markdown link — because this parser is a real Turtle
@@ -1382,11 +1377,11 @@ soul:Bare a owl:Class .
         assert_eq!(a.guidance, None);
     }
 
-    // B1 regression (Day 38): the class-casing footgun. Two emitters used to
-    // disagree on case — one passed through verbatim (`soul.memory` →
-    // phantom `soul:memory`), one capitalized-first-letter as a guess
-    // (`cameraangle` → `Cameraangle`, not the real `CameraAngle`). Now both
-    // call `resolve_class_segment`, whose pure decision is tested here.
+    // The class-casing rule. Passing a segment through verbatim
+    // (`soul.memory` → phantom `soul:memory`) and capitalizing the first
+    // letter as a guess (`cameraangle` → `Cameraangle`, not the real
+    // `CameraAngle`) are both wrong. Both emitters call
+    // `resolve_class_segment`, whose pure decision is tested here.
     #[test]
     fn class_segment_exact_hit_passes() {
         let classes = vec!["Memory".to_string(), "Journal".to_string()];
@@ -1409,9 +1404,9 @@ soul:Bare a owl:Class .
 
     #[test]
     fn class_segment_capitalize_guess_would_have_been_wrong() {
-        // The OTHER emitter's old guess: capitalize-first-letter turns
-        // `cameraangle` into `Cameraangle`, never the real `CameraAngle`.
-        // Validation against the class set fixes the casing properly.
+        // A capitalize-first-letter guess turns `cameraangle` into
+        // `Cameraangle`, never the real `CameraAngle`. Validation against
+        // the class set gets the casing right.
         let classes = vec!["CameraAngle".to_string()];
         assert_eq!(
             resolve_class_against(&classes, "cameraangle"),
@@ -1434,9 +1429,9 @@ soul:Bare a owl:Class .
         // not declare — a kit that retired it, a kit that is not installed,
         // or a typo — still names the class its documents were written
         // under. resolve_class_segment hands it back verbatim so the type
-        // and the Thing-plane facts replay. Losing this is what erased a
-        // retired class's entire history at rebuild, and what made kits
-        // keep dead classes declared to buy replay back.
+        // and the Thing-plane facts replay. Losing this would erase a
+        // retired class's entire history at rebuild, and make kits keep
+        // dead classes declared to buy replay back.
         let classes = vec!["Note".to_string(), "Journal".to_string()];
         assert_eq!(resolve_class_against(&classes, "Friend"), ClassMatch::NoMatch);
         // Casing still wins where the ontology can speak to it, so a case

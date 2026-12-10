@@ -1,34 +1,32 @@
 //! `git lex export-spine` — write the repo's semantic index as one TSV
-//! file built for loading into an LLM context cache (the neural KV-cache
-//! project, Rob + kira, 2026-08-29).
+//! file built for loading into an LLM context cache.
 //!
 //! THE ARTIFACT: `.lex/_ignore/spine/<synced-commit>.spine.tsv` — the full
 //! index, rewritten complete on every sync. Layout:
 //!
-//!   # genesis_sha: 495d8c70          ← identity header: which soul this IS
-//!   # soul: W4R3Z                       (repo.yml agent_name)
-//!   # repo: 7R1PL3F0RC3/W4R3Z           (org/repo, from the root path)
+//!   # genesis_sha: 0a1b2c3d          ← identity header: which soul this IS
+//!   # soul: Example                     (repo.yml agent_name)
+//!   # repo: example-org/example         (org/repo, from the root path)
 //!   @base <https://repolex.ai/>
 //!   @prefix soul: <...>              ← only the prefixes actually used
 //!
 //!   ?s	?p	?o                        ← SPARQL 1.1 TSV header row
-//!   <soul/Note/kira>	git-lex:title	"Kira"
+//!   <soul/Note/alice>	git-lex:title	"Alice"
 //!
-//! Tab-separated, no pipes, no padding (kira's ruling: tabs are 1 byte,
+//! Tab-separated, no pipes, no padding (per kira: tabs are 1 byte,
 //! near-zero collision risk, native to Unix/SQLite tooling, and W3C
 //! SPARQL-TSV shaped). Rows are sorted, so unchanged content is
 //! byte-identical — consumers can key caches on the file hash. Covers the
 //! `now` + `repo-ontology` graphs only: current semantic state plus the
 //! vocabulary that explains it. Plumbing graphs (commits/refs/filetree/
 //! history) are out of scope — low meaning per token, and the history
-//! graph alone would blow past any context window at fleet scale.
+//! graph alone would exceed any context window on a large repository.
 //! Blank-node rows are excluded (unstable labels, structural OWL shells);
 //! RDF 1.2 triple-term objects likewise (annotation plumbing).
 //!
-//! There is NO delta machinery and NO opt-in gate (Rob-ruled 2026-08-29,
-//! after a full evening of learning it the hard way): every sync writes
-//! the complete file, full stop. Deriving the rows is the work and it is
-//! sub-second; the write is noise.
+//! There is NO delta machinery and NO opt-in gate (per goodlux): every
+//! sync writes the complete file. Deriving the rows is the work and it is
+//! sub-second; the write costs almost nothing.
 //!
 //! CLOUD HANDOFF: git-lex never talks to any cloud. After writing the
 //! spine it spawns `pythia cache update` (detached, cwd = repo root,
@@ -40,8 +38,8 @@
 //!
 //! Named by the commit the STORE is synced to (not HEAD — commit-without-
 //! sync must not put a fresh name on stale content). One generation kept;
-//! predecessors and the retired `.lex/_ignore/cottas/` pocket are cleaned
-//! up on the way through.
+//! predecessors and any leftover `.lex/_ignore/cottas/` pocket (an
+//! unsupported format) are removed on the way through.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -131,8 +129,8 @@ pub fn run_export(root: &Path, store: &Store) -> Result<(), String> {
         }
     }
 
-    // The retired Parquet-era pocket: derived data whose format died
-    // (Rob-ruled 2026-08-29). Clean it up once, loudly.
+    // A leftover Parquet pocket: derived data in a format nothing reads
+    // (unsupported per goodlux). Remove it, and say so.
     let old = crate::layout::cottas_dir(root);
     if old.is_dir() && fs::remove_dir_all(&old).is_ok() {
         println!("Cleaned: .lex/_ignore/cottas/ (retired format; the spine replaced it)");
@@ -149,7 +147,7 @@ pub fn run_export(root: &Path, store: &Store) -> Result<(), String> {
 
     // Cloud handoff — pythia owns the context-cache upload. Detached spawn,
     // cwd = repo root, output discarded; a missing pythia is a silent skip
-    // (optional per-machine tooling, not a fleet requirement). CONTRACT
+    // (optional per-machine tooling, not a requirement). CONTRACT
     // OFFERED TO PYTHIA: it is invoked as `pythia cache update` with the
     // repo as working directory after every spine write, and it may write
     // its own keys into .lex/_ignore/spine/manifest.json — git-lex
@@ -207,7 +205,7 @@ fn write_spine_file(
         }
         // Instance IRIs live outside every ontology namespace (the known
         // T-box/A-box split). Turtle's own answer, no minted prefix:
-        // relativize against @base — `<copia/Being/w4r3z>` reads back to
+        // relativize against @base — `<copia/Being/alice>` reads back to
         // the full IRI by the standard rule.
         if let Some(rel) = iri.strip_prefix(spine_base())
             && !rel.is_empty() {
@@ -247,7 +245,7 @@ fn write_spine_file(
 
     let mut out = std::io::BufWriter::new(fs::File::create(path)?);
 
-    // Identity header (Rob-ruled 2026-08-29): which soul this file IS, so
+    // Identity header (per goodlux): which soul this file IS, so
     // a cache holding many souls' spines can attribute every fact and
     // reconstruct real file paths (repo + the fileId rows).
     let ry = crate::RepoYml::load(root);
@@ -333,7 +331,8 @@ fn write_manifest(dir: &Path, sha: &str, spine: &Path) {
         obj.insert("commit".into(), serde_json::json!(sha));
         obj.insert("spine".into(), serde_json::json!(format!("{sha}.spine.tsv")));
         obj.insert("spine_bytes".into(), serde_json::json!(file_len(spine)));
-        // Parquet-era keys, retired with the format.
+        // Keys of the unsupported Parquet format: not written, and
+        // removed if present.
         obj.remove("file");
         obj.remove("bytes");
         obj.remove("deltas");

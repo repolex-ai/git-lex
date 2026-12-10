@@ -18,12 +18,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Where the generated context lives, relative to the repo root. The name and
-/// location are provisional (goodlux, 2026-09-16; issue #19), so they are
+/// location are provisional (per goodlux; #19), so they are
 /// spelled here and nowhere else.
 pub const CONTEXT_FILE: &str = ".lex/COMPACT-ONTOLOGY.md";
 
-/// TRANSITIONAL: the file's first name, for one day. `refresh` removes it so
-/// no repo carries both. Delete once the fleet has regenerated.
+/// TRANSITIONAL: an earlier name of the generated file. `refresh` removes a
+/// file left under it so no repo carries both. Delete once no repo can
+/// still hold one.
 const OLD_CONTEXT_FILE: &str = ".lex/CONTEXT.md";
 
 const MANUAL: &str = include_str!("agent_manual.md");

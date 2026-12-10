@@ -2,7 +2,7 @@
 //! installed". A kit folder left in `.lex/ontology/` that repo.yml does not
 //! list must have no effect on anything, and `kit-remove` must not leave one.
 //!
-//! The fixture reproduces the 2026-09-16 failure: a foreign kit declares its
+//! The fixture sets up the failing case: a foreign kit declares its
 //! own `id` on `git-lex:Thing`, so every other kit's documents inherit it.
 
 use std::fs;
@@ -169,7 +169,7 @@ fn kit_add_ghost_offline(root: &Path) -> String {
     format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr))
 }
 
-/// goodlux, 2026-09-16: kit-add regenerates EVERY installed kit's shapes. A
+/// kit-add regenerates EVERY installed kit's shapes (per goodlux). A
 /// property the new kit declares on git-lex:Thing reaches kit t's shapes at
 /// kit-add, with no kit-update in between.
 #[cfg(unix)]

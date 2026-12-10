@@ -433,27 +433,26 @@ pub fn find_kit_ttl(kit: &str) -> Option<PathBuf> {
 /// shapes, validation "skipped", and object properties emitted as string
 /// literals (the ontology is the trust boundary).
 ///
-/// Replaces the former single-kit loader, which read one TTL into an empty
-/// store. Nothing wanted that narrower view once inheritance existed: a
-/// vocabulary read in isolation cannot answer what its classes inherit.
+/// There is no single-kit loader: a vocabulary read in isolation cannot
+/// answer what its classes inherit.
 ///
 /// A class declares `rdfs:subClassOf git-lex:Thing`, and Thing's properties are
-/// declared in the BASE kit. Reading one kit's TTL into an empty store — what
-/// shape generation used to do — means the parent is simply not present, so the
+/// declared in the BASE kit. Reading one kit's TTL into an empty store means
+/// the parent is simply not present, so the
 /// chain cannot be walked and every inherited property reaches no shape. Same
 /// file walk `load_ontology_graph` already performs: the `.lex/ontology/`
 /// mirror is the one source of truth for installed vocabulary, and this is a
 /// second READER of it, not a second copy.
 ///
 /// Deliberately a fresh in-memory store rather than a query against the
-/// persistent ontology graph. Shape generation touches no database today, and
+/// persistent ontology graph. Shape generation touches no database, and
 /// `kit-update` regenerates shapes at a moment when the stored graph has not
 /// necessarily been reloaded — pointing the generator at the database would
 /// create an ordering dependency between two steps of one command, which is
 /// the shape of #102.
 ///
 /// Failure policy is split on purpose. The TARGET kit's TTL stays strict —
-/// `Err`, exactly as before, because a broken ontology must never silently
+/// `Err`, because a broken ontology must never silently
 /// yield empty shapes. Every OTHER kit is best-effort with a LOUD warning that
 /// names the consequence: one unrelated broken vocabulary should not block this
 /// kit's shapes, but it must not quietly delete inherited properties either.
@@ -541,8 +540,8 @@ pub fn installed_kit_sha(kit_dir: &std::path::Path) -> Option<String> {
 ///
 /// Best-effort: a kit whose bytes landed but whose receipt could not be
 /// written is still a working kit, so this never fails the update. It does
-/// warn, because silently having no receipt is the exact condition this
-/// whole mechanism exists to end.
+/// warn, because silently having no receipt is the condition this
+/// mechanism exists to prevent.
 pub fn record_kit_sha(kit_dir: &std::path::Path, sha: &str) {
     if let Err(e) = fs::write(kit_dir.join(KIT_SHA_FILE), format!("{}\n", sha)) {
         eprintln!("warning: kit fetched but its version receipt could not be written to {}: {}",
@@ -556,9 +555,9 @@ pub fn record_kit_sha(kit_dir: &std::path::Path, sha: &str) {
 /// `git ls-remote` over https needs no auth, no API token, and hits no rate
 /// limit, and git is already a hard dependency — so this costs one round trip
 /// and gives the one fact the tarball fetch cannot carry. The tarball is an
-/// archive of `refs/heads/main` with no commit id inside it, which is why
-/// kit-update could report success for months without being able to say what
-/// it had actually landed.
+/// archive of `refs/heads/main` with no commit id inside it, so without this
+/// kit-update could report success without being able to say what it had
+/// actually landed.
 ///
 /// Returns `None` on any failure. The caller reports that as unknown rather
 /// than guessing — a wrong version claim is worse than no version claim.
@@ -598,12 +597,8 @@ fn pick_ref_sha(ls_remote: &str, at: &str) -> Option<String> {
 /// to `target_dir` without a nested `{repo}-main/` directory. Preserves
 /// symlinks natively, which a copy step would dereference.
 ///
-/// The example this once cited is DEAD (@w3bl0rd, 2026-08-27): the soul kit
-/// shipped a `scaffold/.claude/skills` symlink for 48 hours, 2026-04-08 to
-/// 2026-04-10, and no kit has shipped one since — verified, zero symlinks in
-/// any installed kit. Preserving symlinks is still the right default for
-/// arbitrary kit content, but it is no longer protecting that link, and a
-/// reader should not go looking for it.
+/// No kit ships a symlink today; preserving them is the right default for
+/// arbitrary kit content.
 ///
 /// Returns true on success (and if at least one file was extracted).
 pub fn fetch_kit_from_github(kit_spec: &str, target_dir: &std::path::Path) -> crate::Outcome<bool> {
@@ -611,9 +606,10 @@ pub fn fetch_kit_from_github(kit_spec: &str, target_dir: &std::path::Path) -> cr
 }
 
 /// Fetch a kit at one exact commit when it is known. An archive of `main`
-/// can come back stale for a short while after a push (GitHub caches it), so
-/// kit-update recorded the new commit id over the old files (2026-11-29: a
-/// removed hook stayed installed). Fetching by id gives exactly that commit.
+/// can come back stale for a short while after a push (GitHub caches it), and
+/// kit-update would then record the new commit id over the old files (a
+/// removed hook would stay installed). Fetching by id gives exactly that
+/// commit.
 pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&str>) -> crate::Outcome<bool> {
     let (org, repo, _) = resolve_kit_spec(kit_spec);
     let url = match sha {
@@ -627,9 +623,7 @@ pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&s
     // Extract the tarball directly into target_dir using --strip-components=1
     // to drop the top-level "git-lex-kit-{name}-main/" directory. Extracting
     // in-place preserves symlinks (tar honors them natively); any round trip
-    // through a copy step dereferences them. (The scaffold/.claude/skills
-    // symlink this used to name has not existed since 2026-04-10 — see the
-    // doc comment above.)
+    // through a copy step dereferences them.
     fs::create_dir_all(target_dir).ok();
 
     let status = Command::new("curl")
@@ -672,8 +666,7 @@ pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&s
             // says "Unknown document type", `list` returns []. A brand-new
             // repo, apparently installed, structurally empty.
             //
-            // Found by @w3bl0rd 2026-08-27, with the control run that matters:
-            // a genuinely missing kit fails loudly and correctly. The redirect
+            // A genuinely missing kit fails loudly and correctly. The redirect
             // is the ONLY way to reach the quiet half-success.
             //
             // The check lives HERE, inside the fetch, rather than in any of
@@ -696,13 +689,11 @@ pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&s
                             );
                             eprintln!("Nothing was installed.");
                             // THE PROSE ABOVE IS FOR SOMEONE SETTING UP A REPO,
-                            // not for us. Rob read the previous version and said
-                            // he had no idea what it meant, and he was right: it
-                            // led with the mechanism (redirects, declares itself),
-                            // used our words (ontology, document type), and
-                            // described an outcome — "every document type would be
-                            // invisible" — that nobody has ever seen and so cannot
-                            // picture. Four lines to deliver one instruction.
+                            // not for us: it gives the one instruction in plain
+                            // words. It does not lead with the mechanism
+                            // (redirects), use internal words (ontology, document
+                            // type), or describe an outcome the reader has never
+                            // seen.
                             //
                             // The mechanism, for whoever debugs this later: GitHub
                             // serves renamed repos through a redirect, so the fetch
@@ -711,15 +702,14 @@ pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&s
                             // while the ontology installs under the real one, and
                             // every type lookup would then miss. The diagnosis
                             // belongs here in the source; the instruction belongs
-                            // on the terminal. (@w3bl0rd relayed the ruling.)
+                            // on the terminal.
                             //
                             // Take the wrong bytes with us. Leaving
                             // .lex/kit/<org>/git-lex-kit-solo/ on disk holding
                             // SOUL content is the exact artifact this gate
                             // exists to prevent, and someone reading the tree
                             // after a failed init would reasonably conclude the
-                            // kit installed (@w3bl0rd spotted it in the
-                            // verification pass). A later init clears the whole
+                            // kit installed. A later init clears the whole
                             // kit root anyway; that is a reason it is harmless,
                             // not a reason to leave a lie on disk.
                             if let Err(e) = fs::remove_dir_all(target_dir) {
@@ -733,17 +723,17 @@ pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&s
                             // tells you to check the repo exists. Both are
                             // false here — the repo exists and the fetch
                             // worked. A precise diagnosis followed by a wrong
-                            // one is the disease this check was written to
-                            // cure, so the precise one gets the last word.
+                            // one misleads, so the precise one gets the last
+                            // word.
                             return Err(crate::Failure::new(""));
                         }
                 }
                 Err(_) => {
                     // No kit.yml means identity cannot be confirmed. Say so
                     // rather than passing silently — an unverifiable install
-                    // is exactly what this check exists to stop being quiet.
-                    // Same register check as the branch above: say what happened
-                    // and what it means for the reader, not what the file layout is.
+                    // must not be quiet. Same register as the branch above:
+                    // say what happened and what it means for the reader, not
+                    // what the file layout is.
                     eprintln!(
                         "Note: this kit does not say which kit it is, so git-lex could not check \
                          that '{}' is what you actually got. Installing it anyway.",
@@ -787,47 +777,34 @@ pub fn collect_init_variables(kit_name: &str, existing: &HashMap<String, String>
 /// Scaffold files live in .lex/kit/scaffold/ and mirror the repo structure.
 /// Raw byte-for-byte copy — no template processing, no variable substitution.
 /// Always overwrites existing files. Symlinks are preserved as symlinks
-/// (not dereferenced) — a general property of the copy, no longer serving any
-/// shipped example.
+/// (not dereferenced) — a general property of the copy; no kit ships a
+/// scaffold symlink.
 ///
-/// The `.claude/skills → ../../skill` link this used to describe is gone, and
-/// the path it names was never right either: the real link was `../skill`, one
-/// level, which resolves from inside `.claude/`. Two levels points outside the
-/// repo entirely.
+/// A `.claude/skills` symlink can still dangle in a repo, in two ways:
 ///
-/// Worth keeping the history, because there are TWO roads to a dangling
-/// `.claude/skills` and only one of them is retired (@w3bl0rd, 2026-08-27,
-/// after correcting his own first report):
+/// - KIT-BORN: a repo that committed a scaffold symlink from a kit that
+///   shipped one. Cannot recur — no kit ships a scaffold symlink.
 ///
-/// - KIT-BORN, retired: the soul kit shipped a scaffold symlink from 03f3f7a
-///   (2026-04-08) to b9f9bcb (2026-04-10), fixing the target at d180cd5 in
-///   between. Any repo initialized in that 48-hour window committed one.
-///   Enumerable by init date, cannot recur — no kit ships a scaffold symlink
-///   today. LSPy is the one still dangling.
+/// - MIGRATION-ORPHANED: a repo creates a WORKING symlink by hand, then
+///   something later empties the directory it points at — for example
+///   kit-update creating `Soul/Skill/` alongside a lowercase `skill/`, and a
+///   later commit deleting the last file under `skill/` without knowing a
+///   symlink points there.
 ///
-/// - MIGRATION-ORPHANED, still live: a repo creates a WORKING symlink by hand,
-///   then something later empties the directory it points at. @w3bl0rd's
-///   resolved for nineteen days, went split-brain when kit-update created
-///   Soul/Skill/ alongside the old skill/, and finally dangled when an
-///   unrelated conformance pass deleted the last file under skill/ — a commit
-///   that had no idea it held the last reference to a symlink target.
+/// The second is the live hazard. The lowercase `skill/` → `Soul/Skill/`
+/// rename is exactly the move that causes it, and nothing warns on either
+/// side. Note also that test/test-soul is a fixture where lowercase `skill/`
+/// EXISTS and the link resolves, so removing the lowercase name breaks it.
 ///
-/// The second road is the live hazard and it is NOT bounded by any window. The
-/// lowercase `skill/` → `Soul/Skill/` rename is exactly the move that causes
-/// it, and nothing warns on either side. Note also that test/test-soul is a
-/// fixture where lowercase `skill/` still EXISTS and the link resolves, so
-/// retiring the lowercase name will break it.
 /// These are infrastructure files the kit owns: .claude/, AGENTS.md, hooks,
-/// skills symlink, etc. Agents don't edit them.
-// NOTE(w4r3z, Day 38): "Agents don't edit them" is the load-bearing assumption.
-// It holds TODAY because the one agent-edited file in .claude/ — settings.json
-// (identity + COPIA_CONFIG) — is special-cased through setup_substrate_claude
-// (main.rs:~720), NOT this always-overwrite path. GUARD-RAIL: if a future kit
-// ever ships settings.json (or any other agent-touched file) in scaffold/, this
-// path would silently clobber the agent's edits on every kit-update — exactly
-// the silent-overwrite-of-user-intent bug class (cf. the Day-37 <slug>@lex.local
-// identity reverts, and the copia COPIA_CONFIG default). Keep agent-editable
-// files OUT of scaffold/, or route them through a drift-aware/merge path.
+/// etc. Agents don't edit them.
+// NOTE: "Agents don't edit them" is the load-bearing assumption. It holds
+// because the one agent-edited file in .claude/ — settings.json (identity +
+// COPIA_CONFIG) — is special-cased through setup_substrate_claude, NOT this
+// always-overwrite path. GUARD-RAIL: if a kit ever ships settings.json (or any
+// other agent-touched file) in scaffold/, this path would silently clobber the
+// agent's edits on every kit-update. Keep agent-editable files OUT of
+// scaffold/, or route them through a drift-aware/merge path.
 pub fn install_scaffold_files_from(kit_dir: &std::path::Path) -> usize {
     let root = match find_git_root() {
         Some(r) => r,
@@ -912,7 +889,7 @@ pub fn install_scaffold_files_from(kit_dir: &std::path::Path) -> usize {
         }
     }
 
-    // New kit structure: ontology/, content/, harness/ (and legacy scaffold/)
+    // Kit structure: ontology/, content/, harness/ (and legacy scaffold/).
     // Each maps to a different destination:
     //   ontology/ → .lex/ontology/  (kit-owned schema)
     //   content/  → repo root       (content files)
@@ -920,9 +897,9 @@ pub fn install_scaffold_files_from(kit_dir: &std::path::Path) -> usize {
     //   www/      → .lex/www/       (web UI assets)
     //   scaffold/ → repo root       (legacy, for pre-migration kits)
     // The root SOUL.md is the soul's own identity document: the kit installs
-    // its template once and never replaces an existing one. Init used to
-    // copy the template over it, so `git lex nuke` then `git lex init`
-    // reset a soul's identity to the blank template (stress test, #51).
+    // its template once and never replaces an existing one. Copying the
+    // template over it would let `git lex nuke` then `git lex init` reset a
+    // soul's identity to the blank template (#51).
     let keep = [root.join("SOUL.md")];
 
     let ontology_src = kit_dir.join("ontology");
@@ -1078,9 +1055,8 @@ pub fn says_kit_managed(path: &Path) -> bool {
 /// Delete every document that says a kit planted it (`kitManaged: true`) and
 /// that no installed kit ships any more: a skill the kit renamed or dropped.
 /// A document without the line is never touched, whatever its name or
-/// folder, so only what a kit delivered can be removed (goodlux, 2026-11-22;
-/// spec 2026_08_26_KITMANAGED_REAP_SPEC). Returns the paths removed,
-/// relative to the repository.
+/// folder, so only what a kit delivered can be removed (per goodlux).
+/// Returns the paths removed, relative to the repository.
 ///
 /// `kit_dirs` must be every installed kit. If any of them is not a complete
 /// fetch (no `kit.yml`), nothing is deleted: a kit that failed to download
@@ -1142,9 +1118,9 @@ pub struct ScaffoldInstallReport {
     pub installed: usize,
     pub skipped: usize,
     pub updated: Vec<String>,
-    /// `<file>.bak` residue of the RETIRED convergence-backup mechanism
-    /// swept beside kit-owned paths (Rob-ruled 2026-08-08: these are
-    /// tracked files in a git repo — git history IS the backup).
+    /// `<file>.bak` copies swept from beside kit-owned paths. Convergence
+    /// writes no backup (per goodlux: these are tracked files in a git
+    /// repo — git history IS the backup), so any found is residue.
     pub swept_baks: usize,
 }
 
@@ -1259,11 +1235,10 @@ pub fn reap_non_kit_non_local_hooks(
     reaped
 }
 
-/// Delete every `*.kit-latest` file under the repo (skipping `.git/`). The
-/// `.kit-latest` drift-sidecar mechanism was retired 2026-07-29 (kit files now
-/// simply overwrite — the interim `.bak` backup was itself retired 2026-08-08,
-/// git history is the backup), so any remaining sidecar is debris
-/// from the old mechanism. Returns rel-paths of removed files.
+/// Delete every `*.kit-latest` file under the repo (skipping `.git/`).
+/// Nothing writes `.kit-latest` drift sidecars: kit files simply overwrite,
+/// with no sidecar and no `.bak` (git history is the backup), so any sidecar
+/// found is debris. Returns rel-paths of removed files.
 pub fn sweep_kit_latest_files(root: &Path) -> Vec<String> {
     let mut swept = Vec::new();
     fn walk(dir: &Path, root: &Path, swept: &mut Vec<String>) {
@@ -1287,9 +1262,9 @@ pub fn sweep_kit_latest_files(root: &Path) -> Vec<String> {
 
 /// The ONE file kit-update never overwrites: `SOUL.md` — a soul's identity is
 /// the squaddie's own, never the kit's. Everything else a kit ships converges
-/// to the kit version on update (Rob-ruled 2026-07-29: kit sees newer file →
-/// kit version put in place, the agent never decides; the ruling's `.bak`
-/// backup half was superseded 2026-08-08 — git history is the backup).
+/// to the kit version on update (per goodlux: a differing file gets the kit
+/// version put in place, the agent never decides, and no `.bak` is written —
+/// git history is the backup).
 fn is_never_overwrite(dest: &Path) -> bool {
     dest.file_name().map(|n| n == "SOUL.md").unwrap_or(false)
 }
@@ -1380,10 +1355,9 @@ pub fn install_scaffold_files_from_skip_existing(
             let dest_is_regular_file = dest_exists
                 && dest.symlink_metadata().ok().map(|m| m.file_type().is_file()).unwrap_or(false);
 
-            // Residue sweep: `<file>.bak` beside a kit-owned path is litter
-            // from the RETIRED convergence-backup mechanism (Rob-ruled
-            // 2026-08-08: tracked files in a git repo — git history IS the
-            // backup; a parallel backup beside git was reinventing it).
+            // Residue sweep: `<file>.bak` beside a kit-owned path is litter.
+            // Convergence writes no backup (per goodlux: these are tracked
+            // files in a git repo — git history IS the backup).
             {
                 let mut bak = dest.clone().into_os_string();
                 bak.push(".bak");
@@ -1425,9 +1399,9 @@ pub fn install_scaffold_files_from_skip_existing(
             }
             // Differs → converge to the kit version, no .bak: the old bytes
             // live in git history. Copy-to-temp + rename so a failed write
-            // can never leave the live file truncated (the old rename-then-
-            // copy could lose the file entirely on a failed second step),
-            // and failure is LOUD instead of the old silent `.ok()`.
+            // can never leave the live file truncated (rename-then-copy
+            // could lose the file entirely on a failed second step), and
+            // failure is LOUD, never swallowed.
             let mut tmp = dest.clone().into_os_string();
             tmp.push(".kit-tmp");
             let tmp = PathBuf::from(tmp);
@@ -1443,7 +1417,7 @@ pub fn install_scaffold_files_from_skip_existing(
 
     let ctx = Ctx { repo_root: &root };
 
-    // New kit structure: ontology/, content/, harness/, www/
+    // Kit structure: ontology/, content/, harness/, www/
     // Ontology is kit-owned schema — converges like everything else.
     let ontology_src = kit_dir.join("ontology");
     if ontology_src.exists() {
@@ -1767,8 +1741,8 @@ mod tests {
     /// PIN: the canonical kit-ontology path is a CONTRACT downstream consumers
     /// (e.g. Pool) rely on as their ONE path. If this formula ever changes, this
     /// test must fail loudly so the move is deliberate — and so every consumer
-    /// gets re-notified — rather than silently re-introducing a fallback chain.
-    /// (#8 / EDGE-1: git-lex moved this path twice before; never silently again.)
+    /// gets re-notified — rather than silently introducing a fallback chain
+    /// (#8).
     #[test]
     fn canonical_kit_ontology_path_is_stable() {
         let root = Path::new("/repo");
@@ -2018,15 +1992,15 @@ mod overwrite_policy_tests {
 
 }
 
-/// The kit version receipt — the fact `kit-update` could not report for
-/// months, and the reason a soul could not tell a real update from a no-op.
+/// The kit version receipt — the fact that lets `kit-update` tell a real
+/// update from a no-op.
 #[cfg(test)]
 mod kit_version_receipt_tests {
     use super::*;
 
     /// The receipt round-trips, and a MISSING receipt reads as unknown rather
-    /// than as up-to-date. This is the whole point of the mechanism: kira's
-    /// update reported success and delivered nothing, and an absent version
+    /// than as up-to-date. This is the whole point of the mechanism: an
+    /// update can report success and deliver nothing, so an absent version
     /// must never be reported as a clean bill.
     #[test]
     fn absent_kit_sha_is_unknown_not_current() {
@@ -2043,7 +2017,7 @@ mod kit_version_receipt_tests {
             "the receipt must round-trip in full — a truncated id cannot be compared later");
 
         // Whitespace-only is as absent as absent: a receipt that says nothing
-        // is not a version, and reporting it as one would resurrect the bug.
+        // is not a version, and must not be reported as one.
         fs::write(dir.join(KIT_SHA_FILE), "   \n").unwrap();
         assert_eq!(installed_kit_sha(&dir), None);
 
@@ -2062,7 +2036,7 @@ mod kit_version_receipt_tests {
     /// The redirect bug: GitHub serves a renamed kit repo through a redirect,
     /// so the fetch succeeds and the bytes are a DIFFERENT kit than the one
     /// asked for. kit.yml is the only thing in the payload that says what it
-    /// actually is (@w3bl0rd, 2026-08-27).
+    /// actually is.
     #[test]
     fn kit_declares_its_own_name() {
         assert_eq!(declared_kit_name("name: soul\ninstall folders: true\n").as_deref(), Some("soul"));
@@ -2186,21 +2160,20 @@ mod compose_agents_hooks_tests {
 /// The engine runtime dirs every soul must gitignore: the per-soul LOCAL state
 /// of the Subtexture engines. These hold index stores, embeddings, HNSW
 /// indexes, and media roots — heavy, high-churn, machine-local, never
-/// committed. `.weave/` retired 2026-08-04 after a fleet sweep found zero
-/// on-disk and zero tracked dirs. Removing a live entry commits someone's
-/// store at their next save (th34's day-one repo vacuumed 1.4MB of .ravel/
-/// RocksDB before ".ravel/" was here) — sweep before you drop.
+/// committed. `.weave/` is not listed: no engine uses it. Removing a live
+/// entry commits someone's store at their next save (without ".ravel/" here,
+/// a save commits the engine's whole RocksDB store), so check that no repo
+/// holds the directory before dropping an entry.
 ///
-/// Pocket law (Rob, 2026-08-05; doc:
-/// subtexture/docs/stack/2026_08_05_DOTDIR_IGNORE_POCKET.md): in any tool's
+/// Pocket law (per goodlux): in any tool's
 /// dotdir, `_ignore/` is machine-local and everything else is committed. An
 /// engine's entry converges whole-dir → `<dir>_ignore/` per repo, gated on
 /// that engine's KNOWN legacy machine-local paths being gone from outside
 /// the pocket — the engine's own data migration is the trigger, so the flip
-/// can never make a pre-move store committable (spaceGOAT's inverted-82fe1d7
-/// hazard: an 81M transcript tree, one file over GitHub's 100MB cap, one
-/// save away from a rejected push). The gate + legacy lists are
-/// TRANSITIONAL — they die in ship-prep once every engine has moved.
+/// can never make a pre-move store committable (the hazard: a transcript
+/// tree with a file over GitHub's 100MB cap, one save away from a rejected
+/// push). The gate + legacy lists are TRANSITIONAL — they can be removed
+/// once every engine has moved.
 struct EngineIgnore {
     dir: &'static str,
     /// Known legacy machine-local paths (relative to `dir`) from before the
@@ -2210,30 +2183,29 @@ struct EngineIgnore {
 }
 
 const ENGINE_IGNORE: &[EngineIgnore] = &[
-    // Rob 2026-08-05: .pool/ absolutely untouched until the Pool conversion
-    // ("it's hanging on by a thread").
+    // .pool/ stays untouched until the Pool conversion (per goodlux).
     EngineIgnore { dir: ".pool/", legacy: None },
     // Legacy path list not yet confirmed by the copia owner — whole-dir
     // until it is.
     EngineIgnore { dir: ".copia/", legacy: None },
-    // Horae (nomia's ask, Rob-approved 2026-08-26): live render queue is
-    // ~170MB of machine-local sqlite at .horae/sqlite/ — already swept into
-    // a lUX commit once and caught. Whole-dir until nomia confirms the
-    // legacy path list (queue home + PNG spool), then flips to the pocket
-    // like every post-law engine.
+    // Horae: the live render queue is machine-local sqlite at
+    // .horae/sqlite/, which can run to hundreds of MB and must never be
+    // committed. Whole-dir until the Horae owner confirms the legacy path
+    // list (queue home + PNG spool), then flips to the pocket like every
+    // pocket-law engine.
     EngineIgnore { dir: ".horae/", legacy: None },
-    // spaceGOAT-confirmed complete (disk survey ×3 installs + sync.rs writes
-    // only these two): store + transcript mirror.
+    // The complete list (the engine's sync writes only these two): store +
+    // transcript mirror.
     EngineIgnore { dir: ".ravel/", legacy: Some(&["oxigraph", "transcripts"]) },
-    // Pan adopts the pocket young; defensive single entry.
+    // Pan: defensive single entry.
     EngineIgnore { dir: ".pan/", legacy: Some(&["oxigraph"]) },
-    // Punctum was born after the pocket law: only `.punctum/_ignore/` ever
-    // held its store, so there is no legacy path to wait for (th34's copia
-    // run, 2026-11-28: without it, `git lex save` committed Punctum's store).
+    // Punctum keeps its store only in `.punctum/_ignore/`, so there is no
+    // legacy path to wait for. Without this entry `git lex save` would
+    // commit Punctum's store.
     EngineIgnore { dir: ".punctum/", legacy: Some(&[]) },
 ];
 
-/// git-lex's own pocket entry. UNCONDITIONAL: the legacy store lived under
+/// git-lex's own pocket entry. UNCONDITIONAL: a legacy store lives under
 /// `.git/lex/`, never loose in `.lex/`, so there is nothing to gate on.
 const LEX_POCKET_IGNORE: &str = ".lex/_ignore/";
 
@@ -2244,13 +2216,13 @@ const ANY_POCKET_IGNORE: &str = "_ignore/";
 /// pocket first, then each engine at whole-dir or narrow pocket form per the
 /// gate above. Stray files outside a pocket after a flip are committable by
 /// law and surface LOUD in git status — gating on dir-emptiness instead of
-/// the known list would hide them forever (dedup-hides-errors disease).
+/// the known list would hide them forever.
 fn engine_ignore_entries(root: &Path) -> Vec<String> {
     // Every machine-local store lives in a folder named `_ignore` (the
     // pocket law). One pattern line covers them all, at any depth, so a new
     // engine's pocket is ignored the day it appears, with no list to update
-    // (Punctum's store was committed in nine souls because the list below
-    // had no line for it, 2026-11-28). The named lines stay for readers and
+    // (an engine with no line in the list below would otherwise have its
+    // store committed). The named lines stay for readers and
     // for engines whose stores are not yet in a pocket.
     let mut entries = vec![ANY_POCKET_IGNORE.to_string(), LEX_POCKET_IGNORE.to_string()];
     for e in ENGINE_IGNORE {
@@ -2278,7 +2250,7 @@ pub const ENGINE_GITIGNORE_END: &str = "# <<< git-lex engine runtime (managed) <
 /// that engine migrates its data. Reports (does NOT auto-remove) files
 /// already tracked that now match, so the soul can `git rm --cached` them
 /// deliberately — git-lex never mutates the index on the soul's behalf
-/// (Rob's call, Day 51).
+/// (per goodlux).
 pub fn ensure_engine_gitignore(root: &Path) {
     let gitignore = root.join(".gitignore");
     let existing = fs::read_to_string(&gitignore).unwrap_or_default();
@@ -2333,8 +2305,8 @@ pub struct GitignoreRemoval {
     pub removed_lines: Vec<String>,
 }
 
-/// A bare `.gitignore` line that names a git-lex directory: what an older
-/// git-lex wrote without markers, and what nothing else needs.
+/// A bare `.gitignore` line that names a git-lex directory: a line with no
+/// markers around it, which nothing else needs.
 fn is_git_lex_ignore_line(line: &str) -> bool {
     matches!(
         line.trim(),
@@ -2345,10 +2317,10 @@ fn is_git_lex_ignore_line(line: &str) -> bool {
 /// The inverse of `ensure_engine_gitignore`, for `git lex nuke`: every
 /// git-lex line leaves the root `.gitignore`. The managed block goes
 /// exactly, by its markers; bare lines naming `.lex/`, `.lex/_ignore/` or
-/// `.git/lex/` go too (an older git-lex wrote them without markers).
+/// `.git/lex/` go too (a repo may hold them without markers).
 /// Everything else stays byte for byte, and a file left with nothing is
 /// deleted. A nuked repository has no use for any of these lines, so
-/// none is kept (goodlux, 2026-09-24; git-lex#48).
+/// none is kept (#48).
 pub fn remove_engine_gitignore(root: &Path) -> GitignoreRemoval {
     let gitignore = root.join(".gitignore");
     let Ok(existing) = fs::read_to_string(&gitignore) else {
@@ -2404,9 +2376,9 @@ fn report_tracked_engine_paths(root: &Path) {
     // Prefixes to match against tracked paths: the entries actually emitted
     // for this repo's layout (post-flip, e.g. `.ravel/config/` is committable
     // by law — only the pocket must stay untracked) plus legacy trees the
-    // report should still catch — retired `.weave/` (anyone resurrecting a
-    // pre-rename store deserves the warning) and the capitalized `Pool/` tree
-    // from the pre-`.pool` layout.
+    // report should still catch — `.weave/` (a store under that name is
+    // not ignored, so its owner needs the warning) and the capitalized
+    // `Pool/` tree of the layout that has no `.pool/`.
     let mut prefixes: Vec<String> = engine_ignore_entries(root);
     prefixes.push(".weave/".to_string());
     prefixes.push("Pool/".to_string());

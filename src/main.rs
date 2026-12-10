@@ -169,8 +169,7 @@ enum Commands {
     /// Internal: called by git hooks, not for direct use. `pre-commit` runs
     /// the fixed save sequence — sidecar cleanup → extraction → staging →
     /// SHACL validation — failing the commit on any error. This is the ONLY
-    /// entrypoint to that machinery (the old `extract`/`validate` variants
-    /// were vestigial development entrypoints and are gone).
+    /// entrypoint to that machinery.
     #[command(hide = true)]
     Hook {
         /// Hook event name (e.g., pre-commit)
@@ -513,7 +512,7 @@ fn run(command: Commands) -> Outcome {
 /// Sync this repo's store. gitlexd, when it runs, is the store's only
 /// writer, so the work is handed to it and waited for; a repo gitlexd does
 /// not hold (not in the registry) syncs here. Without gitlexd the
-/// engine runs in this process, as it always has.
+/// engine runs in this process.
 fn cmd_sync(rebuild: bool) -> Outcome {
     let root = require_git_root()?;
     if rebuild {
@@ -526,9 +525,8 @@ fn cmd_sync(rebuild: bool) -> Outcome {
         std::fs::write(&note, "asked for by `git lex sync --rebuild`\n")
             .map_err(|e| Failure::new(format!("fatal: cannot write {}: {e}", note.display())))?;
     }
-    // Start gitlexd if it is down: after a stop, a sync or a save used to
-    // leave it down, and callers over HTTP got no answer until someone ran
-    // a query (m4xx, 2026-11-19).
+    // Start gitlexd if it is down: if a sync after a stop left it down,
+    // callers over HTTP would get no answer until someone ran a query.
     if git_lex::gitlexd::client::ensure_running().is_ok() {
             match git_lex::gitlexd::client::sync_and_wait(&root) {
                 Ok(state) => {
@@ -657,10 +655,10 @@ fn cmd_nuke() -> Outcome {
 
     // Auto-commit any uncommitted work first so nothing is lost. BEFORE the
     // .gitignore lines go: the snapshot adds everything not ignored, and
-    // with the lines already gone it committed the whole derived store
-    // (.lex/_ignore/: the database, the walk cache, the git layer copy —
-    // about 1.5 GB on the largest soul) into history, and nuke then pushed
-    // it (stress test, #51).
+    // with the lines already gone it would commit the whole derived store
+    // (.lex/_ignore/: the database, the walk cache, the git layer copy,
+    // which can run to gigabytes) into history, and nuke would then push
+    // it (#51).
     auto_commit_snapshot("pre-nuke");
 
     // Every git-lex line leaves .gitignore: the managed block and any bare
@@ -691,8 +689,8 @@ fn cmd_nuke() -> Outcome {
     println!(".lex/ removed.");
 
     // Sweep the legacy pre-pocket store location too (a repo nuked before
-    // ever migrating still has its store at .git/lex/). TRANSITIONAL — dies
-    // in ship-prep with legacy_store_path_at.
+    // ever migrating still has its store at .git/lex/). TRANSITIONAL: goes
+    // when legacy_store_path_at goes.
     let git_lex_dir = root.join(".git").join("lex");
     if git_lex_dir.exists() {
         match fs::remove_dir_all(&git_lex_dir) {

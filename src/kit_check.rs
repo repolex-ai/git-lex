@@ -1,6 +1,6 @@
 //! `git lex kit-check [<folder>]`: read a kit's folder before it is released
 //! and say, in plain words, everything that would go wrong in a soul
-//! (goodlux, 2026-11-28). It reads only; it changes nothing.
+//! (per goodlux). It reads only; it changes nothing.
 //!
 //! The checks are the shape every kit follows (docs/kit-development/
 //! kit-authoring.md): the ontology at `ontology/<kit>/<kit>.ttl` and only

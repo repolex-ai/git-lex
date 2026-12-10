@@ -1,10 +1,10 @@
-//! Self-installing man page — the fix for bare `git lex --help`.
+//! Self-installing man page, so that bare `git lex --help` works.
 //!
 //! `git lex --help` never reaches this binary: git itself rewrites it to
 //! `git help lex`, which looks up a git-lex(1) man page. Without one, git
 //! prints "No manual entry for git-lex" and exits 1 — a false negative on
 //! the first command a new user types, indistinguishable from the tool
-//! being broken (th34, release triage B4). The only fix in our control is
+//! being broken. The only fix in our control is
 //! for the man page to exist.
 //!
 //! `man` derives its search path from PATH: for a binary at `<prefix>/bin/`,

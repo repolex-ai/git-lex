@@ -1,7 +1,7 @@
 //! Git operations and repo-identity helpers.
 //!
-//! Peeled out of `main.rs` during modularization. Everything here either
-//! shells out to `git` or derives identity from the remote URL.
+//! Everything here either shells out to `git` or derives identity from the
+//! remote URL.
 
 use std::fs;
 use std::process::Command;
@@ -11,10 +11,9 @@ use crate::find_git_root;
 /// Resolve the soul's genesis SHA (three tiers, ordered by cost) and make
 /// sure it is RECORDED. Called ONCE per sync.
 ///
-/// The authority is `repo.yml`'s `genesis_sha:` key (Rob-ruled 2026-08-01
-/// — the identity-fragmentation cleanup: one fact, one file, one name).
-/// Repos carrying the legacy `first_commit:` key self-migrate here: the
-/// line is rewritten in place, value preserved.
+/// The authority is `repo.yml`'s `genesis_sha:` key (per goodlux: one
+/// fact, one file, one name). Repos carrying the legacy `first_commit:`
+/// key self-migrate here: the line is rewritten in place, value preserved.
 ///
 /// TRANSITION: `.lex/identity.yml` is still written too — it is a
 /// cross-system contract (Pool's boot-skip reads it). It stops being
@@ -90,12 +89,12 @@ pub fn ensure_repo_yml_genesis(sha: &str) -> std::io::Result<()> {
     fs::write(&path, content)
 }
 
-/// The MANAGED-BY header every `.lex/repo.yml` carries (Rob-ruled
-/// 2026-08-22). The file mixes machine bookkeeping with the two keys that
-/// decide who signs commits, and nothing in it marked which was which or
-/// who owned them — so nobody, Rob included, could tell what was safe to
-/// touch. The ruling settles it: ALL of repo.yml is git-lex's, none of it
-/// is the squaddie's, and the file now says so in its own first lines.
+/// The MANAGED-BY header every `.lex/repo.yml` carries. The file mixes
+/// machine bookkeeping with the two keys that decide who signs commits,
+/// and without a header nothing in it marks which is which or who owns
+/// them, so a reader cannot tell what is safe to touch. ALL of repo.yml is
+/// git-lex's, none of it is the squaddie's (per goodlux), and the file
+/// says so in its own first lines.
 ///
 /// Text, not a doc-comment, because the audience reads the FILE.
 pub const REPO_YML_HEADER: &str = "\
@@ -114,19 +113,18 @@ pub const REPO_YML_HEADER: &str = "\
 ";
 
 /// Converge `.lex/repo.yml` onto the current [`REPO_YML_HEADER`]. An
-/// older header is REPLACED, not left alone — install-once was the bug in
-/// the first cut of this (2026-08-22, same hour): Rob edited the text and
-/// every repo that had already taken the previous version would have kept
-/// it forever, which is the README.lex.md disease (#75) reproduced in a
-/// new file. Convergence means the header is a thing we can still edit.
+/// older header is REPLACED, not left alone: with install-once, every repo
+/// that had already taken one version of the text would keep it forever
+/// after the text changed (the README.lex.md problem, #75). Convergence
+/// means the header is a thing we can still edit.
 ///
 /// Textual write, same reason as `ensure_repo_yml_genesis` — the file
 /// carries comments and ordering the read-side struct cannot round-trip.
 /// Every non-header byte is preserved, in order. No file → no-op: this
 /// heals a repo.yml, it never conjures one. Idempotent once converged.
 ///
-/// Called from kit-update, which runs at every compaction, so the whole
-/// existing fleet converges without anyone doing anything.
+/// Called from kit-update, which runs at every compaction, so every
+/// existing repo converges without anyone doing anything.
 pub fn ensure_repo_yml_header(root: &std::path::Path) -> std::io::Result<()> {
     let path = crate::layout::repo_yml(root);
     let Ok(existing) = fs::read_to_string(&path) else { return Ok(()) };
@@ -159,45 +157,44 @@ fn strip_managed_header(content: &str) -> &str {
 }
 
 // ---------------------------------------------------------------------
-// Task-2 IRI families (Day-50 decisions): graph names + instance subjects
-// carry NO soul identity. The store is the scope; one query works against
-// every soul's oxigraph.
+// IRI families: graph names + instance subjects carry NO soul identity.
+// The store is the scope; one query works against every soul's oxigraph.
 // ---------------------------------------------------------------------
 
 /// Graph-container names: soul-independent ABSOLUTE IRIs, identical across
 /// every soul's store — `GRAPH <https://repolex.ai/git-lex/NamedGraph/now>` is the same
 /// query everywhere. (A literally-bare name like `now` is not a legal IRI:
-/// oxigraph rejects it at the model level and SPARQL won't parse `<now>` —
-/// probed Day-50. Absolute-and-identical is the standard shape that delivers
-/// the portability requirement.)
+/// oxigraph rejects it at the model level and SPARQL won't parse `<now>`.
+/// Absolute-and-identical is the standard shape that delivers the
+/// portability requirement.)
 pub fn graph_base() -> &'static str {
     static BASE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BASE.get_or_init(|| format!("{}git-lex/NamedGraph/", store_root()))
 }
 
 /// The address this process's store sits under: [`crate::store_root_at`] for
-/// the repo the process is in, read once. Since 2026-11-19 it carries the
-/// squad and the store name, so graph names and instance addresses are no
-/// longer the same in every store; a query stays the same text everywhere
-/// because it is parsed with this as its base (`GRAPH <git-lex/NamedGraph/now>`).
+/// the repo the process is in, read once. It carries the squad and the
+/// store name, so graph names and instance addresses differ from store to
+/// store; a query stays the same text everywhere because it is parsed with
+/// this as its base (`GRAPH <git-lex/NamedGraph/now>`).
 pub fn store_root() -> &'static str {
     static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| find_git_root().map_or_else(|| crate::PLATFORM_ROOT.to_string(), |r| crate::store_root_at(&r)))
 }
 
 /// The a-box (instance) base for soul-repo subjects. Subtexture-wide shape
-/// (Rob, Day-50): `https://repolex.ai/<application>/<Class>/<instanceId>` —
+/// (per goodlux): `https://repolex.ai/<application>/<Class>/<instanceId>` —
 /// no base word; vocabulary stays under `https://repolex.ai/ontology/...`.
 /// Process-cached a-box base + scaffold-folder prefix, derived once from
 /// repo.yml via `crate::resource_base_at` (kit short name, else repo
-/// name; NEVER hardcoded — Rob-ruled 2026-07-28). The scaffold strip
-/// generalizes the old "Soul/" rule: the folder named after the namespace,
-/// capitalized, maps onto the namespace root ("Soul/Journal/x" →
-/// <base>/Journal/x — no "/soul/Soul/" stutter).
-/// (NOT-CHOSEN alternative, recorded for context: a per-call derivation
-/// with an explicit root parameter — correct for multi-repo processes,
-/// but every caller here is the single-repo CLI; the multi-repo serve
-/// binary derives per-repo via resource_base_at directly.)
+/// name; NEVER hardcoded, per goodlux). The scaffold strip applies to any
+/// namespace: the folder named after the namespace, capitalized, maps onto
+/// the namespace root ("Soul/Journal/x" → <base>/Journal/x — no
+/// "/soul/Soul/" stutter).
+/// A per-call derivation with an explicit root parameter would be correct
+/// for multi-repo processes, but every caller here is the single-repo CLI;
+/// the multi-repo serve binary derives per-repo via resource_base_at
+/// directly.
 fn resource_base() -> &'static (String, String) {
     static BASE: std::sync::OnceLock<(String, String)> = std::sync::OnceLock::new();
     BASE.get_or_init(|| {
@@ -215,8 +212,8 @@ fn resource_base() -> &'static (String, String) {
     })
 }
 
-/// The File-plane instance family (identity model Law 4, Rob-ruled
-/// 2026-07-30): a File's id IS its repo-relative path, and File nodes are
+/// The File-plane instance family (identity model Law 4, per goodlux): a
+/// File's id IS its repo-relative path, and File nodes are
 /// git-lex application instances under the universal instance law — the
 /// same shape the NamedGraph family already uses. NO scaffold-folder
 /// stripping here (that is a Thing-plane derivation nicety): the path is
@@ -234,7 +231,7 @@ pub fn file_base() -> &'static str {
 /// instead of spelled four times.
 ///
 /// This is what the authored identifier form `<soul/Journal/day-7>` resolves
-/// against (Rob's notation ruling). The whole point of that form is that the
+/// against (per goodlux). The whole point of that form is that the
 /// namespace comes from the VALUE — so it must NOT resolve against the
 /// document's own kit base, or a copia Texture referenced from a soul Note
 /// lands under soul and joins to nothing.
@@ -258,10 +255,10 @@ pub fn file_iri(encoded_path: &str) -> String {
 }
 
 /// Mint a graph name: `https://repolex.ai/git-lex/NamedGraph/<name>`.
-/// Graphs are instances of `git-lex:NamedGraph` (⊑ sd:NamedGraph, kit-base
-/// 72be113) under the universal instance law — the git-lex application's
-/// NamedGraph objects. The ontology graph's instance name is
-/// `repo-ontology` (renamed from `ontology`, Rob Day-50).
+/// Graphs are instances of `git-lex:NamedGraph` (⊑ sd:NamedGraph) under
+/// the universal instance law — the git-lex application's NamedGraph
+/// objects. The ontology graph's instance name is `repo-ontology`, not
+/// `ontology` (per goodlux).
 pub fn graph_uri(name: &str) -> String {
     format!("{}{name}", graph_base())
 }
@@ -279,7 +276,7 @@ pub fn graph_uri(name: &str) -> String {
 ///
 /// NOTE: file-derived subjects keep their extension (`.md`) — joins are by
 /// filename (nquad.rs wikilink resolution + downstream resolvers exact-match
-/// on it); see the Task-2 spec's ON HOLD ruling before ever changing that.
+/// on it), so changing that breaks those joins.
 pub fn resource_uri(path: &str) -> String {
     let (base, strip) = resource_base();
     if path.is_empty() {
@@ -368,17 +365,15 @@ fn sha_from_git() -> Option<String> {
 /// Three cases:
 /// 1. File doesn't exist → write it fresh.
 /// 2. File exists, has `genesis_sha:` line → no-op (already correct).
-/// 3. File exists but has the legacy `identity:` key (from git-lex's
-///    pre-7df99ce git-as-PKI era) → rewrite in place under the canonical
-///    `genesis_sha:` key. Same SHA bytes, new label. The legacy `identity:`
-///    line is dropped; everything else is preserved.
+/// 3. File exists but has the legacy `identity:` key → rewrite in place
+///    under the canonical `genesis_sha:` key. Same SHA bytes, new label.
+///    The legacy `identity:` line is dropped; everything else is preserved.
 ///
 /// The "write once never modify" header in the file body refers to the
 /// SHA *value*, not the file's existence — the genesis SHA is immutable,
-/// but rewriting the key name when we discover the file's stuck on the
-/// legacy schema is a fix, not a violation. Souls initialized pre-7df99ce
-/// would otherwise be permanently stuck under sync-from / federation
-/// readers that only know the new key.
+/// but rewriting the key name when the file is on the legacy schema is a
+/// fix, not a violation. A file left on the legacy key would be unreadable
+/// to sync-from / federation readers, which only know the canonical key.
 fn write_identity_yml_sha(sha: &str) -> std::io::Result<()> {
     let root = match find_git_root() {
         Some(r) => r,
@@ -443,16 +438,14 @@ fn canonical_identity_yml(sha: &str) -> String {
 
 /// Validate a SHA-1 as a SOUL IDENTITY ANCHOR: exactly 40 hex chars.
 ///
-/// C6 fix (Day 38): this is the gate inside all three `sha_from_*` readers.
+/// This is the gate inside all three `sha_from_*` readers.
 /// The genesis SHA is identity data — `.lex/identity.yml` + the
-/// `git-lex:genesisSha` fact on the `git-lex:Repo` node (it no longer
-/// appears in any IRI, Day-50). A short
-/// SHA here is still an IDENTITY-SPLIT risk across the Pool seam:
+/// `git-lex:genesisSha` fact on the `git-lex:Repo` node (it appears in no
+/// IRI). A short SHA here is an IDENTITY-SPLIT risk across the Pool seam:
 /// `pool sync-from` builds the Moments named-graph IRI from identity.yml's
 /// genesis_sha, so a length disagreement between tiers would orphan a
-/// soul's Moments in a differently-named graph (see the git-lex×Pool
-/// compare, EDGE-2 / Pool #110). The anchor MUST be the full 40-hex SHA-1;
-/// short forms are fine for display only.
+/// soul's Moments in a differently-named graph. The anchor MUST be the
+/// full 40-hex SHA-1; short forms are fine for display only.
 fn is_valid_sha(s: &str) -> bool {
     s.len() == 40 && s.chars().all(|c| c.is_ascii_hexdigit())
 }
@@ -480,11 +473,11 @@ pub fn auto_commit_snapshot(reason: &str) {
         return; // Clean working tree, nothing to snapshot
     }
 
-    // Stage everything and commit. The add's exit status is CHECKED
-    // (review #52): with `--allow-empty`, a failed add still let the
-    // commit exit 0 with nothing staged — and the user was told their
-    // working tree was snapshotted right before the destructive operation
-    // proceeded. A false safety receipt is worse than none.
+    // Stage everything and commit. The add's exit status is CHECKED:
+    // with `--allow-empty`, a failed add still lets the commit exit 0 with
+    // nothing staged, and the user would be told their working tree was
+    // snapshotted right before the destructive operation proceeds. A false
+    // safety receipt is worse than none.
     let add_ok = Command::new("git")
         .args(["add", "-A"])
         .status()
@@ -518,7 +511,7 @@ mod tests {
 
     const TEST_SHA: &str = "700c5bd401abcd02abcd03abcd04abcd05abcd06";
 
-    // C6 regression (Day 38): the identity anchor must be EXACTLY 40 hex —
+    // The identity anchor must be EXACTLY 40 hex —
     // a short SHA must NOT validate, or the same soul can get two base IRIs
     // (and Pool would orphan its Moments in a differently-named graph).
     #[test]
@@ -550,7 +543,7 @@ mod tests {
 
     #[test]
     fn legacy_identity_key_gets_migrated() {
-        // Case 3: pre-7df99ce souls have `identity: <sha>` instead of
+        // Case 3: a legacy file has `identity: <sha>` instead of
         // `genesis_sha: <sha>`. Must rewrite to canonical form.
         let legacy = format!("identity: {}\n", TEST_SHA);
         let decision = identity_yml_rewrite_decision(&legacy, TEST_SHA);
@@ -625,7 +618,7 @@ mod repo_yml_header_tests {
 
     /// The heal prepends and preserves: every original byte survives below
     /// the header, in order, and a second run is a no-op (idempotent — this
-    /// runs at every compaction, fleet-wide, forever).
+    /// runs at every compaction, in every repo).
     #[test]
     fn header_prepends_once_and_preserves_everything() {
         let root = tmp_repo("prepend");
@@ -665,11 +658,9 @@ mod repo_yml_header_tests {
         fs::remove_dir_all(&root).ok();
     }
 
-    /// An OLD header converges to the current text. This is the case the
-    /// first cut got wrong: skip-if-present meant a repo that had taken
-    /// version A of the header would keep it forever, and the very next
-    /// edit (Rob cut a paragraph within the hour) would have reached only
-    /// fresh repos.
+    /// An OLD header converges to the current text. With skip-if-present, a
+    /// repo that had taken one version of the header would keep it forever,
+    /// and an edit to the text would reach only fresh repos.
     #[test]
     fn an_old_header_is_replaced_not_kept() {
         let root = tmp_repo("converge");

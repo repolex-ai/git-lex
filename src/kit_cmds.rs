@@ -116,9 +116,9 @@ fn regenerate_kit_artifacts(kit_name: &str, root: &std::path::Path, create_folde
             kit_types.iter().map(|(name, _)| name.clone()).collect();
         // The folder contract is `git-lex:foldered` (#74) — the SAME shared
         // predicate emit_class_templates applies (ontology::class_gets_folder;
-        // the two gates once computed it separately and could drift).
+        // two separate computations could drift).
         // Unfoldered classes are graph-only by design. Auditing "every known
-        // class" instead printed phantom missing-folder lines fleet-wide.
+        // class" instead would print phantom missing-folder lines.
         let expected: std::collections::HashSet<String> = declared_all
             .iter()
             .filter(|n| ontology::class_gets_folder(kit_name, n))
@@ -137,7 +137,7 @@ fn regenerate_kit_artifacts(kit_name: &str, root: &std::path::Path, create_folde
             for entry in entries.filter_map(|e| e.ok()) {
                 let name = entry.file_name().to_string_lossy().to_string();
                 // Extra = a folder no declared class explains — including
-                // the folder of a class the kit has since retired. A folder
+                // the folder of a class the kit has retired. A folder
                 // for an unfoldered class is NOT extra: that is the owner's
                 // choice to keep foldering a graph-only class.
                 if entry.path().is_dir() && !declared_all.contains(&name) {
@@ -148,7 +148,7 @@ fn regenerate_kit_artifacts(kit_name: &str, root: &std::path::Path, create_folde
         if !missing.is_empty() {
             eprintln!("  ⚠ Missing folders (in ontology but not on disk): {}", missing.join(", "));
         }
-        // Reap-when-empty (Rob-ruled 2026-07-30): an extra folder holding
+        // Reap-when-empty (per goodlux): an extra folder holding
         // nothing but kit scaffold debris (`__Name.md` template + `.gitkeep`)
         // is retired-class residue from a kit release that removed or moved
         // the class. Reap it. A folder with ANY real content stays put and
@@ -158,12 +158,10 @@ fn regenerate_kit_artifacts(kit_name: &str, root: &std::path::Path, create_folde
             let mut kept = Vec::new();
             for name in extra {
                 let dir = base_dir.join(&name);
-                // Never reap through a symlink. These repos carry live
-                // symlinked trees that can look like scaffold from the
-                // outside (the w3blord `skill/` near-miss), and a retired
-                // class's folder now reaches this path where a deprecated
-                // one never did — so the guard belongs on the deletion, not
-                // on a separate report.
+                // Never reap through a symlink. A repo can carry live
+                // symlinked trees that look like scaffold from the outside,
+                // and a retired class's folder reaches this path — so the
+                // guard belongs on the deletion, not on a separate report.
                 if !declared.contains(&dir)
                     && !tree_has_symlink(&dir)
                     && folder_is_scaffold_only(&dir, &name)
@@ -270,13 +268,12 @@ pub(crate) fn emit_class_templates(kit_name: &str, root: &std::path::Path, creat
     let mut templates_updated = 0usize;
     for (type_name, properties) in &kit_types {
         // Foldered gate — the shared predicate (foldered AND NOT
-        // deprecated, #74). This emitter once tested `foldered` alone and
-        // agreed with the audit only by the kit author's habit of never
-        // leaving `foldered` on a deprecated class; one slip would have
-        // rebuilt the retired folder AND written a fresh template into it
-        // on every seat at kit-update (tr1p's §2j filing). The quiet
-        // default stays graph-only, so vocabulary classes never litter
-        // empty folders.
+        // deprecated, #74). Testing `foldered` alone here would agree with
+        // the audit only while no kit leaves `foldered` on a deprecated
+        // class; one slip would rebuild the retired folder AND write a
+        // fresh template into it at every kit-update. The quiet default
+        // stays graph-only, so vocabulary classes never litter empty
+        // folders.
         if !ontology::class_gets_folder(kit_name, type_name) {
             continue;
         }
@@ -304,27 +301,21 @@ pub(crate) fn emit_class_templates(kit_name: &str, root: &std::path::Path, creat
         let mut tmpl = String::new();
         tmpl.push_str("---\n");
         // How to write more than one value, on the surface people copy from
-        // (#101). Same argument the type words made in #100: the template
-        // gets read far more often than the ontology does.
+        // (#101). Same reason as the type words (#100): the template gets
+        // read far more often than the ontology does.
         tmpl.push_str(&git_lex::multivalue_teaching_block(&short, type_name));
         // ONE LINE PER EMITTED KEY, not per source property.
         //
-        // FLEET-STOPPING, found by @th34 and @w4r3z-pool within minutes of the
-        // 2026-08-28 release: __ScenarioTake.md carried FIVE identical
-        // `copia.ScenarioTake.relatedToId` lines and __Shotlist.md two, so the
-        // duplicate-key gate rejected them — and they are kit-managed files a
-        // soul never wrote and is told not to edit. The gate is repo-wide, so a
-        // template for a class nobody uses blocked EVERY save in the repo,
-        // including the .id backfill the release had just ordered.
-        //
-        // The file violated the rule printed in its own header eight lines
-        // above the offence: "Write the key once."
-        //
-        // Several source properties now legitimately map onto one key —
-        // ScenarioTake's four deleted twins all collapse to relatedToId, and
-        // its four owl:onClass restrictions each produce their own sh:property
-        // on that same path. Both are correct upstream; emitting one template
-        // line each is not.
+        // Several source properties can legitimately map onto one key: twin
+        // properties that all collapse to relatedToId, and owl:onClass
+        // restrictions that each produce their own sh:property on that same
+        // path. Both are correct upstream; emitting one template line each
+        // is not. A template that repeats a key is rejected by the
+        // duplicate-key gate, and it is a kit-managed file a soul never
+        // wrote and is told not to edit. The gate is repo-wide, so a
+        // template for a class nobody uses would block EVERY save in the
+        // repo. It would also break the rule printed in the template's own
+        // header: write the key once.
         let mut emitted_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (prop_name, prop_type, _required, _comment) in properties {
             if git_lex::NOT_FOR_THE_WRITER.contains(&prop_name.as_str()) {
@@ -358,9 +349,9 @@ pub(crate) fn emit_class_templates(kit_name: &str, root: &std::path::Path, creat
                 tmpl.push('\n');
             }
         }
-        // Count only what actually landed (review #54): a swallowed write
-        // still counted, so "N template(s) regenerated" could be a lie —
-        // leaving a stale __Class.md that scaffolds docs with retired keys.
+        // Count only what actually landed: if a swallowed write still
+        // counted, "N template(s) regenerated" could be a lie — leaving a
+        // stale __Class.md that scaffolds docs with retired keys.
         match fs::write(&template_path, &tmpl) {
             Ok(()) => templates_updated += 1,
             Err(e) => eprintln!(
@@ -397,12 +388,12 @@ pub(crate) fn collect_kits_for_update(root: &std::path::Path, target: Option<&st
             if matched.is_empty() {
                 return Err(Failure::new(format!("Kit '{}' is not installed in this repo. Use `git lex kit-add` first.", t)));
             }
-            // Naming a kit no longer narrows the fetch: every installed kit is
+            // Naming a kit does not narrow the fetch: every installed kit is
             // refreshed. Kits depend on each other through the base kit's
             // ontology, so refreshing one alone can leave another failing its
-            // rules (nug3, 2026-11-28: copia alone left the base at 0.23.0;
-            // base with copia then required `service` on the old soul kit's
-            // queries and blocked his save). A refresh takes seconds.
+            // rules (a newer base kit can require a property that an older
+            // domain kit's documents lack, which blocks the save). A refresh
+            // takes seconds.
             let _ = matched;
             Ok(git_lex::installed_kit_specs(root))
         }
@@ -459,9 +450,9 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
         hold_kit_at(&root, kit_arg.as_deref(), at)?;
     }
 
-    // TWO SCOPES, and they are NOT the same one (#102). Keeping them as two
-    // named bindings is the fix: the bug was one list doing both jobs, so a
-    // narrowing meant for the network silently narrowed a local rebuild.
+    // TWO SCOPES, and they are NOT the same one (#102). They are kept as two
+    // named bindings: with one list doing both jobs, a narrowing meant for
+    // the network would silently narrow a local rebuild.
     //
     //   FETCH scope — narrowed by the argument. Downloading is per-kit,
     //   remote and expensive, and "just refresh copia" is a reasonable ask.
@@ -472,9 +463,9 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     //   as an exact mirror of its payload — which by design does not contain
     //   the derived -shapes.ttl. So every kit's shapes are deleted on every
     //   run and must be rebuilt on every run. Rebuilding only the fetched kit
-    //   left the others with no shapes at all.
+    //   would leave the others with no shapes at all.
     //
-    // That was not merely cosmetic. The typed-literal map is parsed out of
+    // That is not merely cosmetic. The typed-literal map is parsed out of
     // the generated shape files (ontology.rs get_property_datatypes_all_kits),
     // so a kit with no shapes emits its literals UNTYPED — and an untyped
     // literal does not match the typed one it should replace, so the retract
@@ -482,8 +473,8 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     // Restoring the shapes does not heal it; only a full store rebuild does.
     //
     // THE RULE: an argument may narrow what you FETCH; it must never narrow
-    // what you REBUILD. Same scope leak as #28, which was this command
-    // reaping hooks from a partial kit set.
+    // what you REBUILD. Same scope rule as #28 (reaping hooks from a partial
+    // kit set).
     let kits_to_fetch = collect_kits_for_update(&root, kit_arg.as_deref())?;
     let all_installed_kits = collect_kits_for_update(&root, None)?;
 
@@ -491,13 +482,12 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     // worse than no state, and the only way to fail here is network/auth
     // (since the spec was validated against the installed list).
     // Version receipt. The tarball fetch is an archive of refs/heads/main with
-    // no commit id inside it, so "Kit update complete" could report success
-    // for months while landing byte-identical content — and no soul could tell
-    // the difference from inside their own repo. kira read one such report as
-    // evidence her viz fix had arrived; it had not, and there was nothing she
-    // could have checked. So: resolve the remote tip BEFORE the fetch, read
-    // what was installed BEFORE the wipe, and say plainly which of the three
-    // things happened.
+    // no commit id inside it, so without a receipt "Kit update complete" could
+    // report success while landing byte-identical content — and nobody could
+    // tell the difference from inside their own repo, or check whether an
+    // expected kit change had arrived. So: resolve the remote tip BEFORE the
+    // fetch, read what was installed BEFORE the wipe, and say plainly which
+    // of the three things happened.
     let mut already_current = 0usize;
     for spec in &kits_to_fetch {
         let (org, repo, _) = resolve_kit_spec(spec);
@@ -528,9 +518,8 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
 
         match (&before, &remote) {
             // Already current is a FIRST-CLASS outcome, not a quieter success
-            // (@w3bl0rd's call, and he is right): "nothing changed" is the
-            // reading people most need and the one a success message is most
-            // likely to swallow.
+            // (per w3bl0rd): "nothing changed" is the reading people most
+            // need and the one a success message is most likely to swallow.
             (Some(b), Some(r)) if b == r => {
                 println!("  already current ({})", short_sha(r));
                 already_current += 1;
@@ -539,7 +528,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
             (None, Some(r)) => println!("  now at {} (no previous version recorded)", short_sha(r)),
             // Unknown is reported as unknown. A fetch that worked while
             // ls-remote did not is still a real fetch, but this run cannot
-            // say what landed, and pretending otherwise is the whole defect.
+            // say what landed, and must not pretend otherwise.
             (_, None) => println!("  fetched, but the version could not be determined \
                                    (could not reach the remote to ask)"),
         }
@@ -550,17 +539,16 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
 
     // Install each kit's files. Missing → installed; identical → no-op;
     // differing → converged to the kit version (no backup — git history is
-    // the backup, Rob-ruled 2026-08-08). SOUL.md is never overwritten.
+    // the backup, per goodlux). SOUL.md is never overwritten.
     let mut total_installed = 0usize;
     let mut total_skipped = 0usize;
     let mut all_updated: Vec<String> = Vec::new();
     let mut total_swept_baks = 0usize;
     // #72: which kit(s) converged each path this run. Two kits shipping the
     // SAME path with different content flip the file back and forth every
-    // update — the last kit silently wins by install order, not intent, and
-    // the loser's copy churns as <file>.bak forever. Receipt: base shipped
-    // an empty .claude/CLAUDE.md while soul ships the real one — every
-    // fleet kit-update printed the path twice and re-.bak'd it.
+    // update — the last kit silently wins by install order, not intent.
+    // Example: a base kit that ships an empty .claude/CLAUDE.md while a
+    // domain kit ships the real one converges the path twice per update.
     let mut converged_by: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for spec in &kits_to_fetch {
@@ -589,8 +577,8 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     let dropped = git_lex::kit::remove_dropped_kit_files(&root, &kit_dirs);
     // A kit that renamed a file ships it under a new name in the same
     // folder, usually with `<kit>-kit-` in front. Saying "removed" for those
-    // made m3rc think his journal skill was gone (2026-11-28), so a dropped
-    // file whose new name is there is reported as renamed.
+    // reads as if the skill were gone, so a dropped file whose new name is
+    // there is reported as renamed.
     let renamed_to = |old: &str| -> Option<String> {
         let path = std::path::Path::new(old);
         let stem = path.file_stem()?.to_string_lossy().to_string();
@@ -644,7 +632,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     // step, see fn doc.
     reap_stale_hooks(&root);
 
-    // The .kit-latest drift-sidecar mechanism is retired; sweep any leftovers.
+    // Nothing writes .kit-latest drift sidecars; sweep any that are left.
     let swept = git_lex::kit::sweep_kit_latest_files(&root);
     if !swept.is_empty() {
         println!("Swept {} leftover .kit-latest file(s) (retired mechanism)", swept.len());
@@ -668,15 +656,14 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     // in place. Each substrate gets its own injection pass.
     //
     // This pass is what registers hooks + writes the identity env block into
-    // settings.json — through the ONE shared gate (review #11), whose
-    // no-agent_name branch is LOUD (a silent skip of the thing that makes
-    // hooks FIRE is exactly the R11 ghost; found by w3bl0rd's flinch-audit
-    // on the convergence rollout, Day 50 — #67).
+    // settings.json — through the ONE shared gate, whose no-agent_name
+    // branch is LOUD: a silent skip there would leave hooks installed but
+    // never firing (#67).
     harness::run_substrate_setup(&root, None)?;
 
-    // Converge the managed-by header onto .lex/repo.yml (Rob-ruled
-    // 2026-08-22). Runs here because kit-update runs at every compaction,
-    // so the existing fleet grows the header with no one doing anything.
+    // Converge the managed-by header onto .lex/repo.yml. Runs here because
+    // kit-update runs at every compaction, so every existing repo gets the
+    // header with no one doing anything.
     // Idempotent; a failure is a warning, never a blocked update — a
     // missing comment is a teaching gap, not a broken repo.
     if let Err(e) = git_lex::git::ensure_repo_yml_header(&root) {
@@ -691,10 +678,10 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     // own — extracted step, see fn doc.
     converge_ontology_mirror(&root);
 
-    // Converge the engine runtime-dir gitignore on every existing soul. Souls
-    // that predate the `.pool/`/`.copia/`/`.weave/` standard hand-wrote their
-    // .gitignore and never got these lines — so their engine index stores leaked
-    // into git (lUX: 155 .pool/ files; W4R3Z: 11 Pool/oxigraph/). Idempotent: adds
+    // Converge the engine runtime-dir gitignore on every existing soul. A soul
+    // with a hand-written .gitignore may lack the `.pool/`/`.copia/`/`.weave/`
+    // lines, and without them its engine index stores get committed to git
+    // (hundreds of store files in one repo). Idempotent: adds
     // the sentinel block once, reports already-tracked files that now match so the
     // soul can `git rm --cached` them deliberately (never auto-mutates the index).
     ensure_engine_gitignore(&root);
@@ -710,9 +697,9 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     }
 
     // Converge the git pre-commit hook to the current managed section.
-    // Old repos carry pre-marker-era hooks calling removed subcommands
-    // (`git-lex extract`/`validate`) — without this, every save breaks
-    // after a binary upgrade until the hook is refreshed by hand.
+    // A repo may carry unmarked hook lines calling `git-lex extract` /
+    // `validate`, which are not subcommands — without this, every save
+    // fails until the hook is refreshed by hand.
     match hooks::install_hook() {
         Ok(()) => println!("Pre-commit hook: converged to current version."),
         Err(e) => {
@@ -740,7 +727,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     }
     git_lex::soul_md::heal_store_lines(&root);
     // A soul with no username keeps its old address, and nothing else in
-    // this run would say why (w3bl0rd, 2026-11-19).
+    // this run would say why.
     if git_lex::soul_md::soul_kit_installed(&root) && root.join("SOUL.md").is_file() {
         match git_lex::soul_md::username_at(&root) {
             Some(name) if git_lex::identity::valid_username(&name) => {}
@@ -771,8 +758,8 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
 /// kit-update step: file-level hook reap (twin of the registration reap).
 /// The keep-set MUST come from ALL installed kits — not just the kits
 /// being updated — or a single-kit `kit-update soul` would reap every
-/// other kit's hooks (the live incident of 2026-07-30: pool's hooks
-/// .bak'd and deregistered). Non-updated kits weren't re-fetched, but
+/// other kit's hooks (moved to .bak and deregistered). Non-updated kits
+/// weren't re-fetched, but
 /// their install dirs are already on disk from their own install. If any
 /// installed kit's dir is missing we can't know its hook set, so the reap
 /// is SKIPPED (loudly) rather than guessed. Removed files stay beside as
@@ -803,8 +790,8 @@ fn reap_stale_hooks(root: &Path) {
     }
     // Remove any .claude/hooks/*.sh that is neither kit-shipped nor a
     // `<Event>-local-*.sh` personal hook — this kills old-named hooks left
-    // behind by a rename (the exact tangle a migrating soul hits: old + new
-    // both present + firing).
+    // behind by a rename (otherwise old + new are both present and both
+    // fire).
     if reap_safe {
         let reaped_hooks = git_lex::kit::reap_non_kit_non_local_hooks(root, &kit_hook_names);
         if !reaped_hooks.is_empty() {
@@ -819,15 +806,15 @@ fn reap_stale_hooks(root: &Path) {
     }
 }
 
-/// kit-update step: sweep retired-mechanism residue. Three lanes, all
-/// self-healing no-ops once clean:
-/// - legacy `.env` (identity now lives in .claude/settings.json; the .env
-///   path silently WON over settings.json when both existed);
-/// - legacy `.lex/ontology/kit/` tier (pre-multi-kit layout whose stale
-///   shapes used to shadow canonical ones via the old glob-walk — task
-///   #29; the resolver is canonical-path-based now, fossils just confuse);
-/// - the retired `link_semantics:` repo.yml key (ONE link law, Rob-ruled
-///   2026-08-08 — inert config left lying around reads as meaning
+/// kit-update step: sweep residue of layouts git-lex does not use. Three
+/// lanes, all self-healing no-ops once clean:
+/// - legacy `.env` (identity lives in .claude/settings.json; a leftover
+///   .env can silently WIN over settings.json when both exist);
+/// - legacy `.lex/ontology/kit/` tier (a single-kit layout; the resolver
+///   is canonical-path-based and never reads it, so stale shapes there
+///   only confuse);
+/// - the `link_semantics:` repo.yml key (there is ONE link law, per
+///   goodlux — inert config left lying around reads as meaning
 ///   something).
 fn sweep_legacy_layouts(root: &Path) {
     let legacy_env = root.join(".env");
@@ -858,18 +845,18 @@ fn sweep_legacy_layouts(root: &Path) {
 }
 
 /// #71 (kit-update step): converge .lex/ontology/ to exactly what the
-/// Kit installs copy additively and never delete, so every layout era
-/// left fossils behind (top-level fm/ git/ lex/ lex-o/, retired optional
-/// kits, nested git-lex/git2/) — and the ontology loader walks the WHOLE
-/// tree, so stale vocabulary from retired eras kept loading into the
-/// ontology graph fleet-wide (lupov's find). Ownership derives from the
+/// installed kits own. Kit installs copy additively and never delete, so
+/// directories no installed kit ships can remain (top-level fm/ git/ lex/
+/// lex-o/, removed optional kits, nested git-lex/git2/) — and the
+/// ontology loader walks the WHOLE tree, so without this sweep their
+/// stale vocabulary loads into the ontology graph. Ownership derives from the
 /// installed kit payloads (.lex/kit/<org>/<repo>/ontology/<short>/):
 /// unowned top-level dirs are reaped, owned dirs converge to an exact
-/// MIRROR of their payload so nested fossils die too. The -shapes.ttl
+/// MIRROR of their payload so nested leftovers go too. The -shapes.ttl
 /// derived artifacts are regenerated just below, so the mirror losing
 /// them is part of the design, not a casualty.
 fn converge_ontology_mirror(root: &Path) {
-    // Every error propagates (review #22): this copier rebuilds a dir
+    // Every error propagates: this copier rebuilds a dir
     // the sweep deletes, so a swallowed failure guts the live ontology
     // and the loader then reads "kit ships no ontology" — validation
     // silently skipped, object properties emitted as string literals.
@@ -919,13 +906,12 @@ fn converge_ontology_mirror(root: &Path) {
         }
         for (name, src) in &payload_dirs {
             let dest = ont_root.join(name);
-            // Build the mirror BESIDE the live dir, then swap (review
-            // #22). The old order — delete live, then copy with
-            // swallowed errors — meant one failed copy left
-            // .lex/ontology/<short>/ empty while kit-update reported
-            // success, and that path is the documented contract external
-            // consumers (Pool) read alone. Now a failure leaves the live
-            // dir untouched and says so.
+            // Build the mirror BESIDE the live dir, then swap. Deleting
+            // the live dir first and then copying would let one failed
+            // copy leave .lex/ontology/<short>/ empty, and that path is
+            // the documented contract external consumers (Pool) read
+            // alone. This way a failure leaves the live dir untouched and
+            // says so.
             let tmp = ont_root.join(format!(".{}.kit-tmp", name));
             let _ = fs::remove_dir_all(&tmp);
             if let Err(e) = copy_dir_recursive(src, &tmp) {
@@ -1024,7 +1010,7 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
     // Install scaffold. For a new optional kit nothing should exist locally
     // yet, so this is almost entirely fresh-install — but if the agent has
     // already hand-authored files matching the kit's paths, those converge to
-    // the kit version (no backup — git history is the backup, Rob-ruled 2026-08-08).
+    // the kit version (no backup — git history is the backup, per goodlux).
     let report = install_scaffold_files_from_skip_existing(&kit_dir);
     if report.installed > 0 || report.skipped > 0 || !report.updated.is_empty() {
         println!(
@@ -1043,7 +1029,7 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
     }
 
     // Regenerate derived artifacts for EVERY installed kit, not only this
-    // one (goodlux, 2026-09-16): a property the new kit declares on a shared
+    // one (per goodlux): a property the new kit declares on a shared
     // parent class belongs in the other kits' shapes now, not at the next
     // kit-update. The new kit's class folders are created on disk
     // immediately — discoverability.
@@ -1055,7 +1041,7 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
     // hook *files* to .claude/hooks/, but a hook does nothing until it's
     // registered under its event in settings.json — run_substrate_setup is
     // that pass, the ONE shared gate with the loud no-agent_name branch
-    // (the pool-kit gap, Day 50; #67; review #11). Identity is per-repo,
+    // (#67). Identity is per-repo,
     // not per-kit, so it re-derives the whole hook set from all installed
     // kits — exactly the convergent behavior we want.
     harness::run_substrate_setup(&root, None)?;
@@ -1207,10 +1193,10 @@ mod residue_receipt_tests {
     use super::tree_has_symlink;
     use std::fs;
 
-    /// PIN (residue receipt, Rob-approved 2026-08-08): the symlink guard.
+    /// PIN (residue receipt): the symlink guard.
     /// A plain tree is mentionable; a tree that IS or CONTAINS a symlink
     /// is never mentioned — live symlinked infrastructure must not be
-    /// described as residue (the w3blord `skill/` near-miss).
+    /// described as residue.
     #[test]
     fn symlink_anywhere_in_tree_silences_the_receipt() {
         let base = std::env::temp_dir().join(format!(
@@ -1295,20 +1281,20 @@ mod engine_gitignore_tests {
             lines,
             vec!["_ignore/", ".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
-        // .weave/ retired 2026-08-04 (Rob; fleet swept clean first) — a
-        // re-emitted block must NOT reintroduce it.
+        // .weave/ is not an engine dir — a re-emitted block must NOT
+        // reintroduce it.
         assert!(!got.contains(".weave/"));
         assert!(got.contains(ENGINE_GITIGNORE_END));
         fs::remove_dir_all(&dir).ok();
     }
 
-    // ---- pocket-law layout gate (Rob 2026-08-05): both shapes pinned ----
+    // ---- pocket-law layout gate: both shapes pinned ----
 
     #[test]
     fn legacy_engine_layout_keeps_whole_dir_entry() {
         let dir = tmp_repo("legacy-holds");
         // One known legacy path still outside the pocket → the flip must NOT
-        // happen, or spaceGOAT's transcripts (69M jsonl > GitHub's cap)
+        // happen, or transcripts (which can exceed GitHub's file size cap)
         // become committable one save before the migration runs.
         fs::create_dir_all(dir.join(".ravel").join("transcripts")).unwrap();
         ensure_engine_gitignore(&dir);
@@ -1339,7 +1325,7 @@ mod engine_gitignore_tests {
     #[test]
     fn pool_never_flips_even_with_pocket_layout() {
         let dir = tmp_repo("pool-never");
-        // Even a pocket-shaped .pool/ stays whole-dir ignored — Rob 2026-08-05:
+        // Even a pocket-shaped .pool/ stays whole-dir ignored (per goodlux):
         // untouched until the Pool conversion.
         fs::create_dir_all(dir.join(".pool").join("_ignore")).unwrap();
         ensure_engine_gitignore(&dir);
@@ -1499,8 +1485,8 @@ mod update_scope_tests {
     /// The rebuild scope is what regenerates SHACL shapes, and
     /// converge_ontology_mirror deletes every kit's shapes on every run —
     /// so a kit missing from this list ends up with NO shapes, which silently
-    /// untypes its literals. `kit-update copia` used to leave the soul kit in
-    /// exactly that state.
+    /// untypes its literals. A narrowed rebuild on `kit-update copia` would
+    /// leave the soul kit in exactly that state.
     #[test]
     fn an_argument_narrows_the_fetch_but_never_the_rebuild() {
         let root = tmp_repo("narrow", THREE_KITS);

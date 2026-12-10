@@ -1,4 +1,4 @@
-//! Parameters on saved queries (goodlux, 2026-11-17).
+//! Parameters on saved queries.
 //!
 //! A saved query declares what it takes in its frontmatter, under its class's
 //! `parameter` property: one value per parameter, written
@@ -9,7 +9,7 @@
 //! query compares the value with and the caller often does not. With no kind
 //! a value is text, always: nothing is guessed from how a value looks, so an
 //! id of `42` stays the text 42. A stated kind is checked.
-//! It is run as `git lex query '<copia/Query/being-description>' being=sylkie-glitch`.
+//! It is run as `git lex query '<copia/Query/being-description>' being=some-being`.
 //!
 //! A parameter is a VALUE. It is put into the parsed query in place of the
 //! variable, the way SHACL pre-binds `sh:parameter` values, and the query is
@@ -646,7 +646,7 @@ mod tests {
 
     #[test]
     fn an_id_that_looks_like_a_number_still_finds_its_text() {
-        // The case that made kinds the author's to state: a Being named 42.
+        // The case that makes kinds the author's to state: a Being named 42.
         let out = bind(None, Q, &[p("being", None)], &given(&[("being", "42")])).unwrap();
         assert!(out.contains("<http://e/name> \"42\""), "{out}");
         let counted = "SELECT ?d WHERE { ?b <http://e/n> ?being ; <http://e/desc> ?d }";
