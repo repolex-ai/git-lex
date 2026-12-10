@@ -553,6 +553,9 @@ pub struct RepoYml {
     pub username: Option<String>,
     #[serde(default)]
     pub visibility: Option<String>,
+    /// Who a `shared` store is shared with: addresses of souls or squads.
+    #[serde(default)]
+    pub readable_by: Vec<String>,
     #[serde(default)]
     pub optional_kits: Vec<String>,
     #[serde(default)]

@@ -129,9 +129,7 @@ pub fn health() -> Option<serde_json::Value> {
 /// wait, and a gitlexd that is not running is not an error here.
 pub fn nudge(root: &Path) {
     let Ok(store) = store_url(root) else { return };
-    let _ = agent(Duration::from_millis(800))
-        .post(format!("{store}/sync"))
-        .send_empty();
+    let _ = with_token(agent(Duration::from_millis(800)).post(format!("{store}/sync")), write_token(root)).send_empty();
 }
 
 /// Tell gitlexd to drop this soul: close its store and stop watching the
@@ -139,9 +137,7 @@ pub fn nudge(root: &Path) {
 /// to delete the store's directory. A gitlexd that is not running is fine.
 pub fn forget(root: &Path) {
     let Ok(store) = store_url(root) else { return };
-    let _ = agent(Duration::from_secs(10))
-        .delete(store)
-        .call();
+    let _ = with_token(agent(Duration::from_secs(10)).delete(store), write_token(root)).call();
 }
 
 /// Why `sync_and_wait` did not sync.
@@ -160,8 +156,7 @@ pub enum SyncError {
 /// state as gitlexd reports it.
 pub fn sync_and_wait(root: &Path) -> Result<serde_json::Value, SyncError> {
     let url = store_url(root).map_err(SyncError::NotHeld)?;
-    let resp = agent(Duration::from_secs(3600))
-        .post(format!("{url}/sync?wait=1"))
+    let resp = with_token(agent(Duration::from_secs(3600)).post(format!("{url}/sync?wait=1")), write_token(root))
         .send_empty()
         .map_err(|e| SyncError::Failed(format!("gitlexd did not answer: {e}")))?;
     let (status, _, body) = read(resp);
@@ -195,6 +190,21 @@ pub struct QueryResponse {
 /// plain terminal, the person this machine belongs to. None when neither
 /// has a key, and the query is then sent as a caller nobody knows.
 fn caller_token() -> Option<String> {
+    token_for(None)
+}
+
+/// The token to send with a request that changes the store at `root`.
+///
+/// The person this machine belongs to may change any store, so theirs is
+/// always sent. An agent's is sent only for its own store: sent for another
+/// one it would be refused, where a request with no token is let through on
+/// a machine that is not enforced, and an agent saving in a repository that
+/// is not its soul must still be able to have it synced there.
+fn write_token(root: &Path) -> Option<String> {
+    token_for(Some(root))
+}
+
+fn token_for(written: Option<&Path>) -> Option<String> {
     use crate::identity;
     let host = identity::host_dir()?;
     let session = super::session::session_soul().ok()?;
@@ -204,13 +214,29 @@ fn caller_token() -> Option<String> {
         .and_then(|owner| crate::registry_entries().into_iter().find(|e| e.genesis.as_deref() == Some(owner.genesis.as_str())))
         .map(|e| std::path::PathBuf::from(e.path))
         .filter(|p| identity::has_key(p));
-    let root = persons.unwrap_or(session.root);
+    let root = match (persons, written) {
+        (Some(person), _) => person,
+        (None, Some(written)) if !same_folder(written, &session.root) => return None,
+        (None, _) => session.root,
+    };
     identity::has_key(&root).then(|| identity::token(&root, &host, identity::now_secs()).ok()).flatten()
 }
 
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    real(a) == real(b)
+}
+
+/// `request` with the token, when there is one to send.
+fn with_token<B>(request: ureq::RequestBuilder<B>, token: Option<String>) -> ureq::RequestBuilder<B> {
+    match token {
+        Some(token) => request.header("authorization", format!("Bearer {token}")),
+        None => request,
+    }
+}
+
 pub fn query(root: &Path, sparql: &str) -> Result<QueryResponse, String> {
-    // Every query says who is asking. gitlexd reads the token and does not
-    // yet act on it: no caller is refused (goodlux, 2026-11-21).
+    // Every query says who is asking.
     let mut request = agent(Duration::from_secs(3600))
         .post(format!("{}/sparql", store_url(root)?))
         .header("content-type", "application/sparql-query");
@@ -229,8 +255,7 @@ pub fn query(root: &Path, sparql: &str) -> Result<QueryResponse, String> {
 }
 
 pub fn stores() -> Result<serde_json::Value, String> {
-    let resp = agent(Duration::from_secs(5))
-        .get(format!("{}/git-lex/stores", super::base_url()))
+    let resp = with_token(agent(Duration::from_secs(5)).get(format!("{}/git-lex/stores", super::base_url())), caller_token())
         .call()
         .map_err(|e| format!("gitlexd did not answer: {e}"))?;
     let (status, _, body) = read(resp);
