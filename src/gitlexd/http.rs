@@ -285,11 +285,13 @@ fn soul_json(s: &Soul) -> serde_json::Value {
     let st = s.status();
     let y = crate::RepoYml::load(&s.path);
     serde_json::json!({
-        // The five fields every daemon of the stack gives for a store.
-        // `squad` and `username` are absent for a repository that has not
-        // been given them; it cannot be addressed until it has.
-        "squad": y.squad,
-        "username": y.username,
+        // The five fields every daemon of the stack gives for a store. The
+        // two names are null for a repository that has not been given them;
+        // it cannot be addressed until it has. They are given once, under
+        // the stack's words for them: a reader that takes either word as
+        // the same field refuses a row that carries both.
+        "org": y.squad,
+        "store": y.username,
         // The address every instance and graph of this store sits under,
         // and the BASE its queries are read against.
         "base": crate::store_root_at(&s.path),
@@ -451,8 +453,6 @@ async fn stores(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Response {
         match Described::of(&s) {
             Some(described) => {
                 let may_read = described.permits(mode, caller.as_ref(), Need::Read, owner.as_ref()).is_ok();
-                row["org"] = serde_json::json!(described.org);
-                row["store"] = serde_json::json!(described.store);
                 row["graphs"] = serde_json::json!(described
                     .graphs
                     .iter()
