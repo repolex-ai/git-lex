@@ -1054,6 +1054,155 @@ fn claude_session_model() -> Option<String> {
 }
 
 
+/// What the save's checks need from one `.fm.spo`: the Thing its document
+/// is, and each reference in it that must point at a Thing in this repo,
+/// as (key, value as written, the Thing it names).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+struct ExtractSummary {
+    thing: Option<String>,
+    refs: Vec<(String, String, String)>,
+}
+
+/// Read one `.fm.spo` for [`ExtractSummary`]. `foldered` remembers, per
+/// range class, whether that class is kept as files in this repo.
+fn summarize_extract(
+    src: &str,
+    content: &str,
+    ctx: &nquad::ResolverContext,
+    foldered: &mut std::collections::HashMap<String, bool>,
+) -> ExtractSummary {
+    let lines: Vec<String> = content.lines().map(String::from).collect();
+    let thing = nquad::derive_file_subjects(&lines, src, &ctx.declared_props, &ctx.obj_props, &ctx.kit_namespaces, false).thing_uri;
+    let mut refs = Vec::new();
+    for line in &lines {
+        let parts: Vec<&str> = line.splitn(3, " | ").collect();
+        if parts.len() != 3 || parts[1] != "hasValue" || parts[2].trim().is_empty() {
+            continue;
+        }
+        let segs: Vec<&str> = parts[0].splitn(3, '.').collect();
+        if segs.len() != 3 {
+            continue;
+        }
+        // The range table is keyed by the declared property's IRI, found
+        // through the shapes: the key names the kit and class the document
+        // was written under, which for an inherited property is not where
+        // the range is declared. The fallback covers a property of the
+        // same kit in a repo with no generated shapes.
+        let prop_iri = ctx
+            .prop_iris
+            .get(&format!("{}/{}/{}", segs[0], segs[1], segs[2]))
+            .cloned()
+            .unwrap_or_else(|| {
+                let ns = ctx
+                    .kit_namespaces
+                    .get(segs[0])
+                    .cloned()
+                    .unwrap_or_else(|| git_lex::conventional_kit_namespace(segs[0]));
+                format!("{}{}", ns, segs[2])
+            });
+        let Some(range_iri) = ctx.ref_ranges.get(&prop_iri) else { continue };
+        // A range of Thing itself is never checked here: its values are
+        // full addresses, of any class in any repo, so there is no one set
+        // of ids to look them up in. They were resolved or refused when
+        // the document was extracted.
+        if git_lex::nquad::is_thing_root(range_iri) {
+            continue;
+        }
+        // A class held only in a store (not as files) is not checked: its
+        // ids live in that store, which keeps its own house.
+        let enforce = *foldered.entry(range_iri.clone()).or_insert_with(|| {
+            let Some(cut) = range_iri.rfind('/') else { return false };
+            let (ns, class) = range_iri.split_at(cut + 1);
+            let kit_short = ns.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            !kit_short.is_empty() && !class.is_empty() && ontology::get_class_foldered(kit_short, class)
+        });
+        if !enforce {
+            continue;
+        }
+        // The same splitter the emitter uses, so the values checked are
+        // exactly the ones sync resolves.
+        for val in nquad::split_object_values(parts[2]) {
+            if let Some(target) = nquad::thing_iri_from_range(range_iri, &val) {
+                refs.push((parts[0].to_string(), val, target));
+            }
+        }
+    }
+    ExtractSummary { thing, refs }
+}
+
+/// The extract files that passed the save's checks, and what each check
+/// needs from them, kept between saves in `.lex/_ignore/extract-checks.json`.
+///
+/// A save used to read every extract file to check its format and to find
+/// the Thing and the references in it. A file whose size and times are
+/// what they were when it last passed is not read: its summary is taken
+/// from here. Whether ids collide and whether a reference's target exists
+/// are still asked across all files on every save; only the reading is
+/// skipped.
+///
+/// What a file's summary is depends on the installed ontology and on this
+/// build, so the whole record is dropped when either changes (`rules`).
+/// The file is machine-local and safe to delete, and `GIT_LEX_FULL_WALK=1`
+/// ignores it for one run.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct ExtractChecks {
+    rules: String,
+    passed: std::collections::HashMap<String, (git_lex::walkcache::FileStamp, ExtractSummary)>,
+    #[serde(skip)]
+    seen: std::collections::HashMap<String, (git_lex::walkcache::FileStamp, ExtractSummary)>,
+    #[serde(skip)]
+    at: std::path::PathBuf,
+}
+
+impl ExtractChecks {
+    /// The record for `root`, if it was kept under `rules`; otherwise an
+    /// empty one. `GIT_LEX_FULL_WALK=1`, which makes the walk read every
+    /// document, makes this read every extract file too.
+    fn load(root: &std::path::Path, rules: String) -> ExtractChecks {
+        let at = git_lex::layout::ignore_dir(root).join("extract-checks.json");
+        let kept: Option<ExtractChecks> = if std::env::var_os("GIT_LEX_FULL_WALK").is_some() {
+            None
+        } else {
+            std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok())
+        };
+        match kept {
+            Some(k) if k.rules == rules => ExtractChecks { at, ..k },
+            _ => ExtractChecks { rules, at, ..Default::default() },
+        }
+    }
+
+    /// The summary of the file at `rel`, if it passed with exactly `stamp`.
+    fn passed(&mut self, rel: &str, stamp: Option<git_lex::walkcache::FileStamp>) -> Option<ExtractSummary> {
+        let (kept, summary) = self.passed.get(rel)?;
+        if Some(*kept) != stamp {
+            return None;
+        }
+        let summary = summary.clone();
+        self.seen.insert(rel.to_string(), (*kept, summary.clone()));
+        Some(summary)
+    }
+
+    /// Record that the file at `rel` passed. `stamp` is None for a file
+    /// written too recently for its stamp to be relied on (see
+    /// walkcache::settled_stamp); it is then read again next time.
+    fn keep(&mut self, rel: &str, stamp: Option<git_lex::walkcache::FileStamp>, summary: &ExtractSummary) {
+        if let Some(stamp) = stamp {
+            self.seen.insert(rel.to_string(), (stamp, summary.clone()));
+        }
+    }
+
+    /// Write back the files seen this run; one that is gone falls away.
+    fn save(self) {
+        let out = ExtractChecks { rules: self.rules, passed: self.seen, ..Default::default() };
+        if let Ok(text) = serde_json::to_string(&out) {
+            let tmp = self.at.with_extension(format!("json.{}.tmp", std::process::id()));
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &self.at);
+            }
+        }
+    }
+}
+
 pub(crate) fn cmd_extract() -> Outcome {
     let start = Instant::now();
 
@@ -1095,6 +1244,11 @@ pub(crate) fn cmd_extract() -> Outcome {
     // the identity gate below.
     let walk_opts = nquad::NowWalkOpts { write_sidecars: true, build_nquads: false };
     let ctx_root = git_lex::find_git_root();
+    // What the kept extract checks are valid for, taken before the ontology
+    // is read for this run: if the ontology changes while the run is under
+    // way, what this run keeps is filed under the old value and dropped by
+    // the next.
+    let check_rules = ctx_root.as_deref().map(git_lex::walkcache::context_hash);
     let (extraction_errors, extract_ctx) = match &ctx_root {
         Some(root) => {
             let ctx = nquad::ResolverContext::build(root);
@@ -1112,52 +1266,79 @@ pub(crate) fn cmd_extract() -> Outcome {
     // produced in any live repo. Deleted Rob-ruled 2026-08-01 — transcript
     // analytics is ravel's domain.)
 
-    // ONE walk of .lex/extract/ (review #37): every sidecar's path +
-    // content is collected once and feeds BOTH gates below — the v1
-    // write-gate reads all .spo, the identity gate filters the .fm.spo
-    // subset. The two copy-pasted walkers this replaces re-read the same
-    // files and had to be kept in sync by hand.
-    let all_spo: Vec<(std::path::PathBuf, String)> = {
-        let mut out = Vec::new();
-        if let Some(root) = &ctx_root {
-            let mut stack = vec![git_lex::layout::extract_dir(root)];
-            while let Some(dir) = stack.pop() {
-                let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-                for entry in entries.filter_map(|e| e.ok()) {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                    } else if path.extension().and_then(|e| e.to_str()) == Some("spo") {
-                        let content = std::fs::read_to_string(&path).unwrap_or_default();
-                        out.push((path, content));
+    // The checks on what extraction left under .lex/extract/. Every extract
+    // file is looked at; one whose size and times are what they were when
+    // it last passed is not read again (see ExtractChecks).
+    let mut gate_files = 0usize;
+    let mut gate_errors = 0usize;
+    // Each .fm.spo, by the document it was extracted from, in the order
+    // the folder gives them.
+    let mut summaries: Vec<(String, ExtractSummary)> = Vec::new();
+    if let Some(root) = &ctx_root {
+        let mut checks = ExtractChecks::load(root, check_rules.clone().unwrap_or_default());
+        let mut foldered: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
+        let mut stack = vec![git_lex::layout::extract_dir(root)];
+        while let Some(dir) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for entry in entries.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().and_then(|e| e.to_str()) != Some("spo") {
+                    continue;
+                }
+                gate_files += 1;
+                let Some(rel) = path.strip_prefix(root).ok().map(|p| p.to_string_lossy().to_string()) else { continue };
+                let src = rel.strip_prefix(".lex/extract/").and_then(|s| s.strip_suffix(".fm.spo")).map(String::from);
+                // The stamp before the bytes: see walkcache::stamp_of.
+                let stamp = git_lex::walkcache::stamp_of(&path);
+                if let Some(summary) = checks.passed(&rel, stamp) {
+                    if let Some(src) = src {
+                        summaries.push((src, summary));
                     }
+                    continue;
+                }
+                let stamp = git_lex::walkcache::settled_stamp(stamp);
+                // An extract file that cannot be read cannot be checked, and
+                // is never kept as passed: read as empty it would pass, and
+                // its document would then stand for nothing in the checks
+                // below on every later save.
+                let content = match std::fs::read_to_string(&path) {
+                    Ok(content) => content,
+                    Err(e) => {
+                        eprintln!("sidecar gate: {rel}: cannot be read ({e})");
+                        gate_errors += 1;
+                        continue;
+                    }
+                };
+                // The format check: nothing is committed that the history
+                // build cannot later read.
+                let errors = spo_events::validate_sidecar_v1(&content);
+                for (lineno, err) in &errors {
+                    eprintln!("sidecar gate: {}:{}: {}", rel, lineno, err);
+                    gate_errors += 1;
+                }
+                let summary = match (&src, &extract_ctx) {
+                    (Some(src), Some(ctx)) => summarize_extract(src, &content, ctx, &mut foldered),
+                    _ => ExtractSummary::default(),
+                };
+                // A file with an error is never kept as passed: its error
+                // is said again on every save until it is fixed.
+                if errors.is_empty() {
+                    checks.keep(&rel, stamp, &summary);
+                }
+                if let Some(src) = src {
+                    summaries.push((src, summary));
                 }
             }
         }
-        out
-    };
-
-    // The v1 write-gate: validate EVERY sidecar (extraction rewrites the
-    // full tree each save) against the format spec using the walker's own
-    // line rules. Nothing gets committed that history can't later read —
-    // the enforcement brick whose absence let one wrapped line ride 549
-    // commits of lUX history.
-    let mut gate_files = 0usize;
-    let mut gate_errors = 0usize;
-    if let Some(root) = &ctx_root {
-        for (path, content) in &all_spo {
-            gate_files += 1;
-            for (lineno, err) in spo_events::validate_sidecar_v1(content) {
-                let rel = path.strip_prefix(root).unwrap_or(path);
-                eprintln!("sidecar gate: {}:{}: {}", rel.display(), lineno, err);
-                gate_errors += 1;
-            }
-        }
+        checks.save();
     }
 
     let elapsed = start.elapsed();
     eprintln!("Extracted in {:.1}ms", elapsed.as_secs_f64() * 1000.0);
-
     if gate_errors > 0 {
         return Err(Failure::new(format!("fatal: sidecar write-gate: {} error(s) across {} sidecar file(s). \
              An out-of-spec sidecar means the extractor produced output the \
@@ -1167,44 +1348,25 @@ pub(crate) fn cmd_extract() -> Outcome {
     }
     eprintln!("Sidecar gate: {} file(s) conform to the v1 format ✓", gate_files);
 
-    // Identity gate (identity model Law 3): per-class id uniqueness across
-    // the repo, enforced at save. Two files claiming the same
-    // <kit>/<Class>/<id> would collapse into ONE Thing IRI — a collision,
-    // rejected loudly (Rob: "you can't have two things and reliably tell
-    // them apart without an id — enforced, must-have"). Only files whose
-    // Thing anchor actually derives participate; unanchored classed files
-    // already warned in extraction (the Phase-4 work list).
-    if let (Some(root), Some(ctx)) = (&ctx_root, &extract_ctx) {
+    // Identity gate: per-class id uniqueness across the repo, enforced at
+    // save. Two files claiming the same <kit>/<Class>/<id> would collapse
+    // into one Thing IRI, so the second is refused. Only files whose Thing
+    // anchor derives take part; an unanchored classed file already warned
+    // in extraction.
+    if ctx_root.is_some() && extract_ctx.is_some() {
         let mut id_errors = 0usize;
-        let mut owners: std::collections::HashMap<String, String> = std::collections::HashMap::new();
-        let mut all_sidecars: Vec<(String, Vec<String>)> = Vec::new();
-        // Consumes the shared walk's collection (review #37): the identity
-        // gate is the .fm.spo view of the same file set the v1 gate read.
-        {
-            for (path, content) in &all_spo {
-                let Some(rel) = path.strip_prefix(root).ok().map(|p| p.to_string_lossy().to_string()) else { continue };
-                let Some(src) = rel
-                    .strip_prefix(".lex/extract/")
-                    .and_then(|s| s.strip_suffix(".fm.spo"))
-                else { continue };
-                let lines: Vec<String> = content.lines().map(String::from).collect();
-                let subjects = nquad::derive_file_subjects(
-                    &lines, src, &ctx.declared_props,
-                    &ctx.obj_props, &ctx.kit_namespaces, false,
+        let mut owners: std::collections::HashMap<&str, &str> = std::collections::HashMap::new();
+        for (src, summary) in &summaries {
+            let Some(thing) = &summary.thing else { continue };
+            if let Some(prior) = owners.get(thing.as_str()) {
+                eprintln!(
+                    "identity gate: {} and {} both claim the Thing {} — \
+                     per-class ids must be unique; change one file's id",
+                    prior, src, thing
                 );
-                if let Some(thing) = subjects.thing_uri {
-                    if let Some(prior) = owners.get(&thing) {
-                        eprintln!(
-                            "identity gate: {} and {} both claim the Thing {} — \
-                             per-class ids must be unique; change one file's id",
-                            prior, src, thing
-                        );
-                        id_errors += 1;
-                    } else {
-                        owners.insert(thing, src.to_string());
-                    }
-                }
-                all_sidecars.push((src.to_string(), lines));
+                id_errors += 1;
+            } else {
+                owners.insert(thing, src);
             }
         }
         if id_errors > 0 {
@@ -1212,73 +1374,21 @@ pub(crate) fn cmd_extract() -> Outcome {
         }
         eprintln!("Identity gate: {} Thing id(s) unique ✓", owners.len());
 
-        // Law 6, save-side: a declared reference whose range class is
-        // FILE-EXPRESSED IN THIS REPO (foldered) must point at a Thing
-        // that exists here — dangling rejects at save, same posture as
-        // the path law. Graph-only ranges (Moment, …) skip the existence
-        // check: their id-spaces live in engine stores, which own their
-        // own integrity; the IRI still derives deterministically.
+        // A declared reference whose range class is kept as files in this
+        // repo must point at a Thing that exists here: a dangling one is
+        // refused at save. Which references those are is worked out per
+        // file (summarize_extract); whether each target exists is asked
+        // here, of every file, on every save.
         let mut ref_errors = 0usize;
-        let mut foldered_cache: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
-        for (src, lines) in &all_sidecars {
-            for line in lines {
-                let parts: Vec<&str> = line.splitn(3, " | ").collect();
-                if parts.len() != 3 || parts[1] != "hasValue" || parts[2].trim().is_empty() {
-                    continue;
-                }
-                let segs: Vec<&str> = parts[0].splitn(3, '.').collect();
-                if segs.len() != 3 {
-                    continue;
-                }
-                // Range table is keyed by the DECLARED property IRI
-                // (2026-08-20): join through the shapes' prop_iris — the
-                // sidecar subject names the authoring kit+class, which for
-                // an inherited property is NOT where the range lives. The
-                // conventional-glue fallback covers same-kit properties in
-                // repos with no generated shapes.
-                let prop_iri = ctx
-                    .prop_iris
-                    .get(&format!("{}/{}/{}", segs[0], segs[1], segs[2]))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        let ns = ctx
-                            .kit_namespaces
-                            .get(segs[0])
-                            .cloned()
-                            .unwrap_or_else(|| git_lex::conventional_kit_namespace(segs[0]));
-                        format!("{}{}", ns, segs[2])
-                    });
-                let Some(range_iri) = ctx.ref_ranges.get(&prop_iri) else { continue };
-                // The Thing range never enters this gate: its values are
-                // full addresses (any class, any repo), so the foldered
-                // in-repo existence law below has no single id-space to
-                // check them against. Resolution/rejection already
-                // happened in the emit lane.
-                if git_lex::nquad::is_thing_root(range_iri) {
-                    continue;
-                }
-                let enforce = *foldered_cache.entry(range_iri.clone()).or_insert_with(|| {
-                    let Some(cut) = range_iri.rfind('/') else { return false };
-                    let (ns, class) = range_iri.split_at(cut + 1);
-                    let kit_short = ns.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-                    !kit_short.is_empty() && !class.is_empty()
-                        && ontology::get_class_foldered(kit_short, class)
-                });
-                if !enforce {
-                    continue;
-                }
-                // URL-aware split (review #26): same splitter as the emitter,
-                // so the gate checks the exact values sync will resolve.
-                for val in nquad::split_object_values(parts[2]) {
-                    if let Some(target) = nquad::thing_iri_from_range(range_iri, &val)
-                        && !owners.contains_key(&target) {
-                            eprintln!(
-                                "identity gate: {}: `{}` references `{}` but no Thing {} exists \
-                                 in this repo — dangling references reject at save (Law 6)",
-                                src, parts[0], val, target
-                            );
-                            ref_errors += 1;
-                        }
+        for (src, summary) in &summaries {
+            for (key, val, target) in &summary.refs {
+                if !owners.contains_key(target.as_str()) {
+                    eprintln!(
+                        "identity gate: {}: `{}` references `{}` but no Thing {} exists \
+                         in this repo — dangling references reject at save (Law 6)",
+                        src, key, val, target
+                    );
+                    ref_errors += 1;
                 }
             }
         }
@@ -1291,6 +1401,67 @@ pub(crate) fn cmd_extract() -> Outcome {
         return Err(Failure::new(format!("fatal: {} frontmatter error(s) — fix before committing", extraction_errors)));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod extract_checks_tests {
+    use super::*;
+
+    fn checks_at(dir: &std::path::Path, rules: &str) -> ExtractChecks {
+        ExtractChecks { rules: rules.to_string(), at: dir.join("extract-checks.json"), ..Default::default() }
+    }
+
+    fn reload(dir: &std::path::Path, rules: &str) -> ExtractChecks {
+        let at = dir.join("extract-checks.json");
+        let kept: Option<ExtractChecks> = std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok());
+        match kept {
+            Some(k) if k.rules == rules => ExtractChecks { at, ..k },
+            _ => checks_at(dir, rules),
+        }
+    }
+
+    #[test]
+    fn a_file_is_taken_as_passed_only_with_the_stamp_it_passed_with() {
+        let dir = std::env::temp_dir().join(format!("git-lex-extract-checks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let summary = ExtractSummary {
+            thing: Some("<https://example.invalid/soul/Note/a>".into()),
+            refs: vec![("soul.Note.about".into(), "b".into(), "<https://example.invalid/soul/Note/b>".into())],
+        };
+        let mut c = checks_at(&dir, "rules-1");
+        c.keep("a.fm.spo", Some((10, 20, 30)), &summary);
+        // Written a moment ago: no stamp, so it is not kept.
+        c.keep("fresh.fm.spo", None, &summary);
+        c.save();
+
+        let mut c = reload(&dir, "rules-1");
+        assert_eq!(c.passed("a.fm.spo", Some((10, 20, 30))), Some(summary.clone()));
+        assert_eq!(c.passed("fresh.fm.spo", Some((10, 20, 30))), None);
+        // Any part of the stamp differing, or no stamp at all, is a miss.
+        for other in [Some((11, 20, 30)), Some((10, 21, 30)), Some((10, 20, 31)), None] {
+            assert_eq!(reload(&dir, "rules-1").passed("a.fm.spo", other), None, "{other:?}");
+        }
+        // A file not asked about this run falls away at the next save.
+        c.save();
+        assert!(reload(&dir, "rules-1").passed.contains_key("a.fm.spo"));
+        reload(&dir, "rules-1").save();
+        assert!(reload(&dir, "rules-1").passed.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_of_rules_forgets_everything() {
+        let dir = std::env::temp_dir().join(format!("git-lex-extract-checks-rules-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = checks_at(&dir, "rules-1");
+        c.keep("a.fm.spo", Some((1, 2, 3)), &ExtractSummary::default());
+        c.save();
+        assert_eq!(reload(&dir, "rules-1").passed.len(), 1);
+        assert!(reload(&dir, "rules-2").passed.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]
