@@ -88,7 +88,7 @@ pub fn cmd_export_spine() -> crate::Outcome {
 /// returned, never exited on — the sync caller demotes them to warnings
 /// because a cache artifact must not fail a sync.
 pub fn run_export(root: &Path, store: &Store) -> Result<(), String> {
-    let Some(synced_sha) = newest_synced_commit(store) else {
+    let Some(synced_sha) = crate::sync::synced_marker(store) else {
         return Err(
             "the store holds no synced commits, so there is nothing to export.\n\
              Type: git lex sync — then re-run this command."
@@ -317,36 +317,6 @@ fn shorten_object(term: String, shorten: &mut impl FnMut(String) -> String) -> S
     } else {
         shorten(term)
     }
-}
-
-/// The newest commit the one graph has witnessed — the same "the persisted
-/// commit data IS the marker" rule sync's resume point uses (no ancestor
-/// gate here: we are naming what the store contains, not choosing where to
-/// resume).
-fn newest_synced_commit(store: &Store) -> Option<String> {
-    let q = format!(
-        "SELECT ?sha WHERE {{ GRAPH <{}> {{ \
-           ?c <https://repolex.ai/ontology/git-lex/git2/ordinalDerived> ?o ; \
-              <https://repolex.ai/ontology/git-lex/git2/id> ?sha }} \
-         }} ORDER BY DESC(?o) LIMIT 1",
-        graph_uri("commits")
-    );
-    oxigraph::sparql::SparqlEvaluator::new()
-        .parse_query(&q)
-        .ok()
-        .and_then(|q| q.on_store(store).execute().ok())
-        .and_then(|r| match r {
-            oxigraph::sparql::QueryResults::Solutions(sols) => sols
-                .flatten()
-                .filter_map(|s| {
-                    s.get("sha").map(|t| match t {
-                        Term::Literal(l) => l.value().to_string(),
-                        other => other.to_string(),
-                    })
-                })
-                .next(),
-            _ => None,
-        })
 }
 
 /// `manifest.json` — the one small file a consumer polls to learn which
