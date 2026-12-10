@@ -181,7 +181,7 @@ fn to_text(s: &Status) -> String {
     line("Hook:", if s.hook { "installed" } else { "MISSING" });
     line("Registry:", if s.registered { "listed in ~/.lex/repos.json" } else { "NOT LISTED" });
     let daemon = match (&s.daemon, s.daemon.running) {
-        (_, false) => String::from("not running (starts by itself on the next query, sync or save)"),
+        (_, false) => String::from("not running (starts by itself on the next query or sync, and catches up with every save since)"),
         (d, true) if !d.holds_store => {
             String::from("running; does not hold this store yet (it joins on the next query, sync or save)")
         }
