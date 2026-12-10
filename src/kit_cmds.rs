@@ -38,11 +38,46 @@ fn fetch_kit_for_update(kit_spec: &str, sha: Option<&str>) -> Outcome<bool> {
     };
     let (org, repo, _) = resolve_kit_spec(kit_spec);
     let kit_dir = git_lex::layout::kit_dir(&root, &org, &repo);
-    let _ = fs::remove_dir_all(&kit_dir);
-    if fs::create_dir_all(&kit_dir).is_err() {
+    // Fetched beside the installed kit and moved into place only when the
+    // fetch worked: with no network, the kit that was there stays.
+    let fetched = beside(&kit_dir, "fetching");
+    let _ = fs::remove_dir_all(&fetched);
+    if fs::create_dir_all(&fetched).is_err() {
         return Ok(false);
     }
-    git_lex::kit::fetch_kit_at(kit_spec, &kit_dir, sha)
+    let ok = git_lex::kit::fetch_kit_at(kit_spec, &fetched, sha);
+    if !matches!(ok, Ok(true)) {
+        let _ = fs::remove_dir_all(&fetched);
+        return ok;
+    }
+    replace_dir(&fetched, &kit_dir)
+}
+
+/// A folder next to `dir`, named after it: `.<name>.<what>`.
+fn beside(dir: &std::path::Path, what: &str) -> std::path::PathBuf {
+    let name = dir.file_name().unwrap_or_default().to_string_lossy();
+    dir.with_file_name(format!(".{name}.{what}"))
+}
+
+/// Put `new` where `old` is. `old` is moved aside first and put back if the
+/// move fails, so there is always a kit at `old`.
+fn replace_dir(new: &std::path::Path, old: &std::path::Path) -> Outcome<bool> {
+    let aside = beside(old, "replaced");
+    let _ = fs::remove_dir_all(&aside);
+    let had_old = old.exists();
+    if had_old && fs::rename(old, &aside).is_err() {
+        let _ = fs::remove_dir_all(new);
+        return Ok(false);
+    }
+    if fs::rename(new, old).is_err() {
+        if had_old {
+            let _ = fs::rename(&aside, old);
+        }
+        let _ = fs::remove_dir_all(new);
+        return Ok(false);
+    }
+    let _ = fs::remove_dir_all(&aside);
+    Ok(true)
 }
 
 /// Regenerate the derived artifacts of every installed kit (the list is
@@ -1094,6 +1129,35 @@ pub(crate) fn cmd_kit_remove(kit_spec: String, force: bool) -> Outcome {
     println!("Kit '{}' removed.", canonical_spec);
     git_lex::context::refresh(&root);
     Ok(())
+}
+
+#[cfg(test)]
+mod replace_dir_tests {
+    use super::{beside, replace_dir};
+    use std::fs;
+
+    #[test]
+    fn the_new_folder_takes_the_place_of_the_old_and_nothing_is_left_beside_it() {
+        let base = std::env::temp_dir().join(format!("glx-replace-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let kit = base.join("acme").join("my.kit");
+        fs::create_dir_all(&kit).unwrap();
+        fs::write(kit.join("old.txt"), "old").unwrap();
+        let fetched = beside(&kit, "fetching");
+        assert_eq!(fetched, base.join("acme").join(".my.kit.fetching"));
+        fs::create_dir_all(&fetched).unwrap();
+        fs::write(fetched.join("new.txt"), "new").unwrap();
+
+        assert!(replace_dir(&fetched, &kit).unwrap());
+        assert!(kit.join("new.txt").is_file() && !kit.join("old.txt").exists());
+        let left: Vec<_> = fs::read_dir(base.join("acme")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("my.kit")]);
+
+        // With nothing to put there, what is there stays.
+        assert!(!replace_dir(&beside(&kit, "fetching"), &kit).unwrap());
+        assert!(kit.join("new.txt").is_file());
+        let _ = fs::remove_dir_all(&base);
+    }
 }
 
 #[cfg(test)]
