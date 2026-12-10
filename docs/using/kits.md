@@ -99,6 +99,24 @@ During `git lex kit-update`, `git-lex` synchronizes this folder. It removes orph
 
 ---
 
+## Changing a Kit: Fork It
+
+`git lex kit-update` overwrites the files a kit ships, so an edit made in
+place does not last. To change a kit, fork its repository and point your
+repository at the fork:
+
+1. Fork the kit on GitHub. The fork may have any name.
+2. Keep `name:` in the fork's `kit.yml` as it is. That name, not the
+   repository's, is what the kit is: it names the kit's folder under
+   `.lex/ontology/` and the first part of every key in its documents.
+3. In `.lex/repo.yml`, write the fork in place of the kit, as
+   `kit: your-org/your-fork` or as the entry under `optional_kits:`.
+4. Run `git lex kit-update`. Tag a release in the fork and run
+   `git lex kit-update your-org/your-fork --to <tag>` to hold it there.
+
+To add a file of your own beside a kit's files, give it a name the kit
+does not use; `kit-update` only touches the paths a kit ships.
+
 ## Custom Kit Development
 
 If you want to build your own vocabulary kit rather than consuming an existing one, see the [Kit Development Guide](../kit-development/kit-authoring.md) for details on ontology design, naming conventions, and hooks.

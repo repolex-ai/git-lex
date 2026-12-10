@@ -144,15 +144,22 @@ fn kit_remove_leaves_no_ontology_folder_and_frees_the_id() {
 /// serves a tarball of the ghost kit, so the real command runs offline.
 #[cfg(unix)]
 fn kit_add_ghost_offline(root: &Path) -> String {
+    kit_add_offline(root, "repolex-ai/git-lex-kit-ghost")
+}
+
+/// The ghost kit, served offline as the repository `spec` (`org/repo`).
+#[cfg(unix)]
+fn kit_add_offline(root: &Path, spec: &str) -> String {
     use std::os::unix::fs::PermissionsExt;
+    let top = format!("{}-main", spec.rsplit('/').next().unwrap());
     let stage = root.join(".stage");
-    let kit = stage.join("git-lex-kit-ghost-main");
+    let kit = stage.join(&top);
     fs::create_dir_all(kit.join("ontology").join("ghost")).unwrap();
     fs::write(kit.join("kit.yml"), "scope: optional\nname: ghost\n").unwrap();
     fs::write(kit.join("ontology/ghost/ghost.ttl"), GHOST_TTL).unwrap();
     let tarball = stage.join("ghost.tar.gz");
     assert!(Command::new("tar")
-        .args(["czf", &tarball.to_string_lossy(), "-C", &stage.to_string_lossy(), "git-lex-kit-ghost-main"])
+        .args(["czf", &tarball.to_string_lossy(), "-C", &stage.to_string_lossy(), &top])
         .status().unwrap().success());
     let bin = stage.join("bin");
     fs::create_dir_all(&bin).unwrap();
@@ -162,7 +169,7 @@ fn kit_add_ghost_offline(root: &Path) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_git-lex"))
         // A ref is named so that nothing has to be asked of the network:
         // without one, kit-add asks the kit's repository for its releases.
-        .args(["kit-add", "repolex-ai/git-lex-kit-ghost@main"])
+        .args(["kit-add", &format!("{spec}@main")])
         .current_dir(root)
         .env("HOME", root.join(".home"))
         .env("PATH", path)
@@ -189,5 +196,25 @@ fn kit_add_regenerates_the_other_kits_shapes() {
         t_shapes(&root).contains("ontology/ghost/id"),
         "kit-add left kit t's shapes stale until the next kit-update: {out}"
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// A kit is the kit its kit.yml names, whatever its repository is called:
+/// a fork under another name installs into the same ontology folder and
+/// reaches the other kits' shapes the same way.
+#[cfg(unix)]
+#[test]
+fn a_fork_under_another_repository_name_is_the_kit_its_kit_yml_names() {
+    let root = fixture("fork", &["dummy"]);
+    fs::remove_dir_all(root.join(".lex/ontology/ghost")).unwrap();
+    remove_kit(&root, "dummy");
+
+    let out = kit_add_offline(&root, "acme/oddname");
+    let yml = fs::read_to_string(root.join(".lex/repo.yml")).unwrap();
+    assert!(yml.contains("acme/oddname@main"), "kit-add did not record the fork: {out}");
+    assert!(root.join(".lex/ontology/ghost/ghost.ttl").is_file(), "the fork's ontology is not under its kit name: {out}");
+    assert!(!root.join(".lex/ontology/oddname").exists(), "a folder was made from the repository name: {out}");
+    assert!(root.join(".lex/ontology/ghost/ghost-shapes.ttl").is_file(), "the fork's shapes were not generated: {out}");
+    assert!(t_shapes(&root).contains("ontology/ghost/id"), "the fork did not reach kit t's shapes: {out}");
     let _ = fs::remove_dir_all(&root);
 }

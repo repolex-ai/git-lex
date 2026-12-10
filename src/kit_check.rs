@@ -45,11 +45,22 @@ pub(crate) fn check_kit(dir: &Path) -> Vec<String> {
         return problems;
     }
     let name = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let Some(short) = name.strip_prefix("git-lex-kit-").map(str::to_string) else {
-        problems.push(format!("The folder is named {name}; a kit's repository is named git-lex-kit-<kit>."));
-        return problems;
-    };
     let kit_yml = std::fs::read_to_string(dir.join("kit.yml")).unwrap_or_default();
+    // The kit's name is the one kit.yml declares; a repository named
+    // git-lex-kit-<kit> may leave it out.
+    let declared = kit_yml.lines().find_map(|l| l.strip_prefix("name:")).map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string());
+    let short = match (declared, name.strip_prefix("git-lex-kit-")) {
+        (Some(declared), _) if git_lex::is_kit_name(&declared) => declared,
+        (Some(declared), _) => {
+            problems.push(format!("kit.yml says name: {declared}; a kit's name is a lowercase word (letters, digits and dashes, starting with a letter)."));
+            return problems;
+        }
+        (None, Some(short)) => short.to_string(),
+        (None, None) => {
+            problems.push(format!("kit.yml has no name:, and the folder is named {name}, not git-lex-kit-<kit>; say the kit's name in kit.yml."));
+            return problems;
+        }
+    };
     let folder_base = kit_yml.lines().find_map(|l| l.trim().strip_prefix("folder base:")).map(|v| v.trim().to_string());
 
     // The ontology: in one place, parsing, under the kit's namespace.

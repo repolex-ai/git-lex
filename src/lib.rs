@@ -1401,16 +1401,64 @@ pub fn split_kit_ref(spec: &str) -> (&str, Option<&str>) {
     }
 }
 
+/// Whether `name` can be a kit's short name: lowercase letters, digits and
+/// single dashes, starting with a letter and not ending in a dash
+/// (`soul`, `git-lex`). The name becomes a folder under `.lex/ontology/`
+/// and a part of every key the kit's documents carry.
+pub fn is_kit_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+}
+
+#[cfg(test)]
+mod kit_name_tests {
+    use super::is_kit_name;
+
+    #[test]
+    fn a_kit_name_is_a_lowercase_word_with_single_dashes() {
+        for good in ["soul", "git-lex", "copia2", "a"] {
+            assert!(is_kit_name(good), "{good}");
+        }
+        for bad in ["", "Soul", "2soul", "-soul", "soul-", "so--ul", "so ul", "so/ul", "so.ul", "soul@v1"] {
+            assert!(!is_kit_name(bad), "{bad}");
+        }
+    }
+}
+
+/// The `name:` an installed kit declares in its kit.yml, when it is usable
+/// as a short name. A name once read is kept for the life of the process.
+fn declared_kit_name(org: &str, repo: &str) -> Option<String> {
+    static NAMES: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
+    let kit_yml = layout::kit_dir(&find_git_root()?, org, repo).join("kit.yml");
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, name)) = names.iter().find(|(path, _)| *path == kit_yml) {
+        return Some(name.clone());
+    }
+    let text = std::fs::read_to_string(&kit_yml).ok()?;
+    let name = text.lines().find_map(|l| l.strip_prefix("name:")).map(|v| v.trim().trim_matches(|c| c == '"' || c == '\'').to_string())?;
+    if !is_kit_name(&name) {
+        return None;
+    }
+    names.push((kit_yml, name.clone()));
+    Some(name)
+}
+
 /// Resolve a kit spec into (org, repo, short_name). Accepts either a short
 /// form (`soul`) which is sugar for `repolex-ai/git-lex-kit-{name}`, or a
 /// full `org/repo` form. A trailing `@ref` is not part of any of the three.
+///
+/// The short name of a kit given as `org/repo` is the `name:` in its
+/// kit.yml once the kit is installed in this repository, so a fork may
+/// carry any repository name and still be the kit it is a fork of. Before
+/// it is installed, and for a kit.yml with no usable name, it is the
+/// repository name without its `git-lex-kit-` prefix.
 pub fn resolve_kit_spec(spec: &str) -> (String, String, String) {
     let (spec, _) = split_kit_ref(spec);
     if let Some((org, repo)) = spec.split_once('/') {
-        let short = repo
-            .strip_prefix("git-lex-kit-")
-            .unwrap_or(repo)
-            .to_string();
+        let short = declared_kit_name(org, repo)
+            .unwrap_or_else(|| repo.strip_prefix("git-lex-kit-").unwrap_or(repo).to_string());
         (org.to_string(), repo.to_string(), short)
     } else {
         (
