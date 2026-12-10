@@ -77,9 +77,13 @@ pub fn token_path(root: &Path) -> PathBuf {
     identity_dir(root).join("token")
 }
 
-/// `~/.lex/identity/` — the host's list of agents' public keys.
+/// The host's identity folder: the list of agents' public keys, the owner,
+/// the grants and the services' keys. Every tool in the stack reads the same
+/// folder, so the place is chosen by tessera's shared resolver:
+/// `~/.config/subtexture/identity/`, or `~/.lex/identity/` on a machine that
+/// has only the older folder.
 pub fn host_dir() -> Option<PathBuf> {
-    crate::gitlexd::lex_home().map(|h| h.join("identity"))
+    tessera::SubtexturePaths::from_env().ok().map(|p| p.identity_dir())
 }
 
 pub fn list_path(host: &Path) -> PathBuf {

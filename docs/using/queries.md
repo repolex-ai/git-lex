@@ -1,6 +1,6 @@
 # Querying
 
-Two querying doors:
+Two doors for SPARQL you type, and one for stored queries:
 
 - **`git lex sparql "SPARQL"`** — your soul's synced store, through
   [gitlexd](gitlexd.md): current documents, files, commits, and the full
@@ -13,6 +13,8 @@ Two querying doors:
   shell's current directory. It does not read the synced store — so
   **history is invisible here**; a history query returns zero rows, not an
   error. Needs nothing running.
+- **`git lex query '<id>'`** — a stored query, saved as a Query document and
+  run through gitlexd like `sparql`. See [Stored Queries](#stored-queries).
 
 Common prefixes are injected automatically on both doors (`git-lex:`,
 `git2:`, `md:`, `fm:`, `rdf:`, `rdfs:`, `owl:`, `xsd:`, and your kit's —
@@ -44,7 +46,7 @@ missing data, ask the graph what vocabulary it actually uses:
 SELECT DISTINCT ?p WHERE { ?s ?p ?o } ORDER BY ?p
 ```
 
-`git lex query` shows how things stand now by default: a bare `?s ?p ?o`
+`git lex sparql` shows how things stand now by default: a bare `?s ?p ?o`
 matches your current documents and files, and the list of the store's
 graphs (`?g a git-lex:NamedGraph`). History, git itself and the ontology
 are read by naming their graph. (`git lex direct` builds a fresh view and
@@ -59,7 +61,7 @@ with `GRAPH <…> { … }`, written short: current state lives in
 Graph names are written short and are read as being in the store that is asked; most are under `git-lex/NamedGraph/`
 except the history graph, which has its own IRI.
 
-| Graph | Holds | `git lex direct` | `git lex query` |
+| Graph | Holds | `git lex direct` | `git lex sparql` and `git lex query` |
 |---|---|---|---|
 | `now` | Current-state facts from your documents | yes | yes |
 | `…/LexHistoryGraph` | Every assertion and retraction ever, with provenance | no | yes |
@@ -81,7 +83,7 @@ SELECT ?property ?range WHERE {
 ```
 
 It lives only in the synced store (it is loaded at `init` and `kit-update`),
-so this query runs through `git lex query` — `git lex direct` returns zero rows
+so this query runs through `git lex sparql` — `git lex direct` returns zero rows
 for it.
 
 ## Stored Queries
@@ -91,14 +93,16 @@ exactly as stored, in quotes:
 
 ```bash
 git lex query                                  # list them, with their service
-git lex query '<soul/Query/soul-kit-recent>'            # run one
-git lex query '<copia/Query/being-description>' being=sylkie-glitch
+git lex query '<soul/Query/soul-kit-recent>'   # run one
 ```
 
 The quotes matter: in a shell, `<` on its own reads a file.
 
-A stored query lives in its kit's `Query/` folder (`Soul/Query/recent.md` has
-the id `<soul/Query/soul-kit-recent>`). **The first fenced code block is the query**;
+A stored query lives in its kit's `Query/` folder: `Soul/Query/soul-kit-recent.md`,
+delivered by the soul kit, has the id `<soul/Query/soul-kit-recent>`. Write
+your own with `git lex create query <name>`; it lands beside the kit's and its
+id is `<soul/Query/<name>>`. A query document under `.lex/query/` is no longer
+read. **The first fenced code block is the query**;
 everything else in the document says what it answers. Its frontmatter names
 the service it runs against, and may declare parameters:
 
@@ -116,6 +120,24 @@ ORDER BY DESC(?date)
 LIMIT 20
 ```
 ````
+
+A query that takes values declares them under `parameter`, one entry per
+value, written `name[:kind][=default]` (kinds: `string`, `integer`,
+`decimal`, `boolean`, `date`, `dateTime`, `iri`; no kind means text, and no
+default means the value must be given). The query uses each as the variable
+`?name`, and the caller passes `name=value`. For example, a query you saved as
+`Soul/Query/notes-tagged.md` with
+
+```yaml
+soul.Query.parameter:
+  - "tag"
+```
+
+in its frontmatter and `?tag` in its query runs as:
+
+```bash
+git lex query '<soul/Query/notes-tagged>' tag=ideas
+```
 
 `service` is required: `git-lex`, `pan`, `ravel`, `horae`, `punctum` or
 `syrinx`. git-lex runs only `git-lex` queries. Any other is refused with the

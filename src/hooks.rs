@@ -14,7 +14,6 @@
 //! a Windows hook path would be additive if ever needed.
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -222,6 +221,7 @@ fn install_hook_at(dir: &std::path::Path) -> std::io::Result<()> {
     // Ensure executable
     #[cfg(unix)]
     {
+        use std::os::unix::fs::PermissionsExt;
         let meta = fs::metadata(&hook_path)?;
         let mut perms = meta.permissions();
         perms.set_mode(perms.mode() | 0o111);

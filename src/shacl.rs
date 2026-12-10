@@ -1869,7 +1869,7 @@ mod golden_receipts {
     #[ignore]
     fn golden_validate() {
         let (_repo, out) = env_paths();
-        let passed = crate::save::cmd_validate().unwrap();
+        let passed = crate::save::cmd_validate(true).unwrap();
         fs::write(out.join("validate.txt"), format!("passed {passed}\n")).unwrap();
     }
 

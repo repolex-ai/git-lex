@@ -144,19 +144,43 @@ pub fn forget(root: &Path) {
         .call();
 }
 
+/// Why `sync_and_wait` did not sync.
+#[derive(Debug, PartialEq)]
+pub enum SyncError {
+    /// gitlexd does not hold this repository: it has no squad and username
+    /// to be addressed by, or gitlexd answered 404 for its store. The caller
+    /// can sync in-process instead.
+    NotHeld(String),
+    /// gitlexd holds the repository, or could not be asked, and the sync
+    /// failed. Not something a sync in another process would fix.
+    Failed(String),
+}
+
 /// Ask gitlexd to sync this soul and wait until it has. Returns the soul's
 /// state as gitlexd reports it.
-pub fn sync_and_wait(root: &Path) -> Result<serde_json::Value, String> {
+pub fn sync_and_wait(root: &Path) -> Result<serde_json::Value, SyncError> {
+    let url = store_url(root).map_err(SyncError::NotHeld)?;
     let resp = agent(Duration::from_secs(3600))
-        .post(format!("{}/sync?wait=1", store_url(root)?))
+        .post(format!("{url}/sync?wait=1"))
         .send_empty()
-        .map_err(|e| format!("gitlexd did not answer: {e}"))?;
+        .map_err(|e| SyncError::Failed(format!("gitlexd did not answer: {e}")))?;
     let (status, _, body) = read(resp);
-    let v: serde_json::Value = serde_json::from_str(&body).map_err(|e| format!("gitlexd answered with something that is not JSON: {e}"))?;
+    sync_outcome(status, &body)
+}
+
+/// Sort gitlexd's answer to a sync: 200 is the soul's state, 404 is a store
+/// gitlexd does not hold (the only 404 its sync route sends), anything else
+/// is a failed sync.
+fn sync_outcome(status: u16, body: &str) -> Result<serde_json::Value, SyncError> {
+    if status == 404 {
+        return Err(SyncError::NotHeld(error_text(status, body)));
+    }
+    let v: serde_json::Value = serde_json::from_str(body)
+        .map_err(|e| SyncError::Failed(format!("gitlexd answered with something that is not JSON: {e}")))?;
     if status == 200 {
         Ok(v)
     } else {
-        Err(error_text(status, &body))
+        Err(SyncError::Failed(error_text(status, body)))
     }
 }
 
@@ -214,5 +238,34 @@ pub fn stores() -> Result<serde_json::Value, String> {
         serde_json::from_str(&body).map_err(|e| e.to_string())
     } else {
         Err(error_text(status, &body))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sync_outcome_sorts_not_held_from_failures() {
+        let ok = sync_outcome(200, r#"{"synced_to":"abc"}"#).unwrap();
+        assert_eq!(ok["synced_to"], "abc");
+        assert!(matches!(
+            sync_outcome(404, r#"{"error":"no store named s/u"}"#),
+            Err(SyncError::NotHeld(e)) if e == "no store named s/u"
+        ));
+        // A 404 without a JSON body still means the store is not held.
+        assert!(matches!(sync_outcome(404, ""), Err(SyncError::NotHeld(_))));
+        assert!(matches!(sync_outcome(409, r#"{"error":"two folders"}"#), Err(SyncError::Failed(_))));
+        assert!(matches!(sync_outcome(500, r#"{"error":"boom"}"#), Err(SyncError::Failed(_))));
+        assert!(matches!(sync_outcome(200, "not json"), Err(SyncError::Failed(_))));
+    }
+
+    #[test]
+    fn repo_without_names_is_not_held() {
+        let dir = std::env::temp_dir().join(format!("gitlex-client-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let got = sync_and_wait(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(matches!(got, Err(SyncError::NotHeld(_))));
     }
 }
