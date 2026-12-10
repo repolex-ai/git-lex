@@ -48,28 +48,29 @@ SELECT DISTINCT ?p WHERE { ?s ?p ?o } ORDER BY ?p
 
 `git lex sparql` shows how things stand now by default: a bare `?s ?p ?o`
 matches your current documents and files, and the list of the store's
-graphs (`?g a git-lex:NamedGraph`). History, git itself and the ontology
-are read by naming their graph. (`git lex direct` builds a fresh view and
-searches all of it.) The store keeps its data in **named** graphs; name one
-with `GRAPH <…> { … }`, written short: current state lives in
-`<git-lex/NamedGraph/now>`, history in
-`<git-lex/LexHistoryGraph>`, commits in
-`<git-lex/NamedGraph/commits>`.
+graphs (`?g a git-lex:NamedGraph`). The ontology is read by naming its
+graph. (`git lex direct` builds a fresh view and searches all of it.) The
+store keeps its data in **named** graphs; name one with `GRAPH <…> { … }`,
+written short: current state lives in `<git-lex/NamedGraph/now>`.
+
+History is not in that store. It is built when you ask for it and asked
+through its own command, `git lex history-graph "<query>"`; see
+[History](history.md).
 
 ## Every Named Graph, and Which Door Has It
 
 Graph names are written short and are read as being in the store that is asked; most are under `git-lex/NamedGraph/`
 except the history graph, which has its own IRI.
 
-| Graph | Holds | `git lex direct` | `git lex sparql` and `git lex query` |
-|---|---|---|---|
-| `now` | Current-state facts from your documents | yes | yes |
-| `…/LexHistoryGraph` | Every assertion and retraction ever, with provenance | no | yes |
-| `commits` | One node per commit on the default branch: sha, author, time, message. The newest commit also links to every file in it (`git2:file`) | yes | yes |
-| `refs` | Branches and tags, and the commit each points at | yes | yes |
-| `repo` | The repository itself: genesis sha, and the facts from `.lex/repo.yml` (name, kit, version, agent, created) | yes | yes |
-| `filetree` | Every file at the newest commit, as index entries addressed by path (`git2/IndexEntry/<path>`) | the current HEAD | the last synced commit |
-| `repo-ontology` | The installed kits' schema, queryable | no | yes |
+| Graph | Holds | `git lex direct` | `git lex sparql` and `git lex query` | `git lex history-graph` |
+|---|---|---|---|---|
+| `now` | Current-state facts from your documents | yes | yes | no |
+| `repo-ontology` | The installed kits' schema, queryable | no | yes | no |
+| `…/LexHistoryGraph` | Every assertion and retraction ever, with provenance | no | no | yes |
+| `commits` | One node per commit on the default branch: sha, author, time, message. The newest commit also links to every file in it (`git2:file`) | yes | no | yes |
+| `refs` | Branches and tags, and the commit each points at | yes | no | yes |
+| `repo` | The repository itself: genesis sha, and the facts from `.lex/repo.yml` (name, kit, version, agent, created) | yes | no | yes |
+| `filetree` | Every file at the newest commit, as index entries addressed by path (`git2/IndexEntry/<path>`) | the current HEAD | no | the commit history was built to |
 
 The `repo-ontology` graph contains the ontology of every installed kit, loaded as data and reloaded from `.lex/ontology/` on every sync. It answers queries like "what fields can a Journal carry?" without reading TTL files directly:
 
@@ -177,9 +178,9 @@ SELECT ?c WHERE { ?c a git2:Commit } LIMIT 5
 
 ## History: "When did this change, and who changed it?"
 
-Run with `git lex sparql` (or any SPARQL client against gitlexd) — not
-`git lex direct`, which has no history. Replace `day-56` with any fragment of the
-document's IRI:
+Run with `git lex history-graph "<query>"`, which builds history or brings
+it up to date first. `git lex sparql` and `git lex direct` have no history.
+Replace `day-56` with any fragment of the document's IRI:
 
 ```sparql
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
@@ -208,7 +209,7 @@ are stored.
 
 ## Lifespan: "When did this fact become true, and when did it stop?"
 
-Run against the synced store. An assertion and its retraction are **separate events**, so joining them requires matching on the reified triple. This query computes each fact's lifespan; a fact still active today returns with `?died` unbound:
+Run with `git lex history-graph "<query>"`. An assertion and its retraction are **separate events**, so joining them requires matching on the reified triple. This query computes each fact's lifespan; a fact still active today returns with `?died` unbound:
 
 ```sparql
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>

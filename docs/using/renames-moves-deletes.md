@@ -53,4 +53,4 @@ When a document is deleted:
 
 When an identity changes or a document is deleted, its facts are **retracted**, not permanently deleted. 
 
-Because `git-lex` builds its store directly from Git commits, the graph retains a complete audit trail of every assertion and retraction tied to the specific commit and author that introduced it. You can query the historical state of the graph at any commit using `git lex query` (or directly via `gitlexd`).
+The store that sync keeps holds only how things stand now. The audit trail of every assertion and retraction, each tied to the commit and author that introduced it, is built from your commits when you ask for it: `git lex history-graph` builds it, and `git lex history-graph "<query>"` asks it. See [History](history.md).
