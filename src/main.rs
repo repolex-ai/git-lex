@@ -509,10 +509,10 @@ fn cmd_sync(rebuild: bool) -> Outcome {
                     );
                     return Ok(());
                 }
-                Err(e) if e.starts_with("no soul with first commit") => {
-                    eprintln!("gitlexd is running but does not hold this repo (it is not in ~/.lex/repos.json, or has no first commit). Syncing here.");
+                Err(git_lex::gitlexd::client::SyncError::NotHeld(e)) => {
+                    eprintln!("gitlexd is running but does not hold this repo ({e}). Syncing here.");
                 }
-                Err(e) => {
+                Err(git_lex::gitlexd::client::SyncError::Failed(e)) => {
                     return Err(Failure::new(format!("gitlexd could not sync this repo: {e}")));
                 }
             }
