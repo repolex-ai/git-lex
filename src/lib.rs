@@ -554,6 +554,9 @@ pub struct RepoYml {
     pub username: Option<String>,
     #[serde(default)]
     pub visibility: Option<String>,
+    /// Who a `shared` store is shared with: addresses of souls or squads.
+    #[serde(default)]
+    pub readable_by: Vec<String>,
     #[serde(default)]
     pub optional_kits: Vec<String>,
     #[serde(default)]
@@ -1231,10 +1234,22 @@ pub fn registry_remove(repo_path: &std::path::Path) -> bool {
     had.load(std::sync::atomic::Ordering::SeqCst)
 }
 
+/// A kit spec may end in `@ref`, naming the tag, branch or commit of the
+/// kit's repository to install. Returns the spec without it, and the ref.
+/// With no ref the kit follows its `main` branch.
+pub fn split_kit_ref(spec: &str) -> (&str, Option<&str>) {
+    match spec.split_once('@') {
+        Some((kit, at)) if !at.is_empty() => (kit, Some(at)),
+        Some((kit, _)) => (kit, None),
+        None => (spec, None),
+    }
+}
+
 /// Resolve a kit spec into (org, repo, short_name). Accepts either a short
 /// form (`soul`) which is sugar for `repolex-ai/git-lex-kit-{name}`, or a
-/// full `org/repo` form.
+/// full `org/repo` form. A trailing `@ref` is not part of any of the three.
 pub fn resolve_kit_spec(spec: &str) -> (String, String, String) {
+    let (spec, _) = split_kit_ref(spec);
     if let Some((org, repo)) = spec.split_once('/') {
         let short = repo
             .strip_prefix("git-lex-kit-")

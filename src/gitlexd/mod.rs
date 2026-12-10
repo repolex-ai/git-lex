@@ -9,6 +9,7 @@
 //! `daemon` is the process state and the sync loop, `http` the endpoint,
 //! `client` what the git-lex command line uses to reach a running gitlexd.
 
+pub mod access;
 pub mod client;
 pub mod daemon;
 pub mod gitroutes;

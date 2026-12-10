@@ -10,8 +10,39 @@ Under the hood, these are defined using a standard Web Ontology Language (OWL) o
 
 Git-lex supports three tiers of vocabulary scope:
 1. **Base Kit (`git-lex-kit-base`):** Declares system-wide schemas, File/Thing duality properties, and baseline graph validation. This is always installed automatically.
-2. **Domain Kit (e.g., `soul`):** Defines the primary focus of your workspace (e.g., Journal, Note, Task document templates). Exactly one domain kit is active and is set during repo setup.
-3. **Optional Kits:** Layered vocabularies added to extend the workspace for specific workflows.
+2. **Domain Kit (e.g., `soul`):** Defines the primary focus of your workspace (e.g., Journal, Note, Query document templates). At most one domain kit is active, and it is set with `git lex init --kit`.
+3. **Optional Kits (e.g., `copia`):** Layered vocabularies added with `git lex kit-add` to extend the workspace for specific workflows.
+
+---
+
+## Where a Kit Comes From
+
+A kit is a GitHub repository. You name it either by its short name or as
+`org/repo`:
+
+- A short name such as `soul` means the repository
+  `repolex-ai/git-lex-kit-soul`: the org defaults to `repolex-ai` and the
+  repository is named `git-lex-kit-<name>`.
+- `org/repo` names any other repository, for example a kit you publish
+  yourself as `your-org/git-lex-kit-yourkit`. Its short name is the repository
+  name without the `git-lex-kit-` prefix.
+
+git-lex downloads the kit from GitHub at the tip of its `main` branch, at
+`init`, at `kit-add`, and again at every `kit-update`. Nothing is bundled into
+the binary, so installing a kit needs network access to GitHub.
+
+`git lex kit-update` downloads every installed kit again and overwrites the
+files the kits ship with the kits' current versions. A kit-shipped file you
+edited locally is replaced; the old bytes stay in your Git history
+(`git log -p -- <file>`). `SOUL.md` is the one file it never overwrites. Your
+own documents are not touched. Each update prints, per kit, the commit it
+moved from and to, or that it was already current (or that it could not tell,
+when GitHub could not be asked), and records the commit it installed in
+`.lex/kit/<org>/<repo>/.kit-sha`.
+
+Because every install follows `main`, a push to a kit's `main` branch reaches
+every repository at its next `kit-update`. Pinning a repository to a kit
+release is planned but not available yet.
 
 ---
 
@@ -19,10 +50,10 @@ Git-lex supports three tiers of vocabulary scope:
 
 ```bash
 git lex init --kit soul      # Install a domain kit during repository setup
-git lex kit-add <kit>        # Layer an optional kit onto the repository
-git lex kit-update           # Refresh all installed kits to their latest versions
-git lex kit-update <kit>     # Same as above: every kit is refreshed, so they stay in step
-git lex kit-remove <kit>     # Remove an optional kit from the repository
+git lex kit-add copia        # Layer an optional kit onto the repository
+git lex kit-update           # Fetch every installed kit again from the tip of its main branch
+git lex kit-update copia     # Same as above: every kit is refreshed, so they stay in step
+git lex kit-remove copia     # Remove an optional kit from the repository
 ```
 
 * **`kit-add`** works only for kits declared optional (`scope: optional` in the kit's `kit.yml` configuration). It registers the kit in `.lex/repo.yml`, scaffolds class folders, and deploys document templates.
@@ -36,15 +67,17 @@ When you install or update a kit, `git-lex` mirrors the vocabulary layout under 
 
 ```
 .lex/
-├── repo.yml                  # Tracks list of active kits
+├── repo.yml                  # Tracks the domain kit and optional kits
+├── kit/
+│   └── <org>/<repo>/         # The kit as downloaded, with .kit-sha
 └── ontology/
-    ├── git-lex/              # System base kit ontology
+    ├── git-lex/              # Base kit ontology
     └── <kit-name>/
-        ├── <kit-name>.ttl    # Pinned ontology Turtle file
-        └── <kit-name>-shapes.ttl # Compiled SHACL validation shapes
+        ├── <kit-name>.ttl        # The kit's ontology
+        └── <kit-name>-shapes.ttl # Generated SHACL validation shapes
 ```
 
-During `git lex kit-update`, `git-lex` synchronizes this folder. It removes orphaned ontologies, mirrors the latest fetched Turtle specifications, and recompiles the corresponding SHACL shapes used to validate your commits. This ensures that the local repository always validates against the latest shared standards.
+During `git lex kit-update`, `git-lex` synchronizes this folder. It removes orphaned ontologies, mirrors the freshly fetched Turtle files, and regenerates the SHACL shapes used to validate your commits, so the repository validates against what each kit's `main` branch holds now.
 
 > [!TIP]
 > Because kits share standardized ontologies, repositories utilizing the same kit speak the exact same metadata language. This allows you to run distributed SPARQL queries across different repositories out-of-the-box.

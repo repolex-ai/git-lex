@@ -53,9 +53,10 @@ enum Commands {
         /// Directory to initialize. Defaults to the current directory,
         /// following the git convention (`git init [<directory>]`).
         directory: Option<String>,
-        /// Use case kit (e.g., soul, squad, or org/repo). Defines valid
+        /// The domain kit: a short name (`soul`) or `org/repo`. A short
+        /// name means `repolex-ai/git-lex-kit-<name>`. Defines valid
         /// document types and ontology. The base kit is always installed;
-        /// this adds a domain-specific kit on top.
+        /// this adds a domain kit on top.
         #[arg(long)]
         kit: Option<String>,
         /// The group of stores this one belongs to: the first part of its
@@ -108,13 +109,14 @@ enum Commands {
     /// Examples:
     ///   git lex query                       list the stored queries
     ///   git lex query '<soul/Query/soul-kit-recent>'
-    ///   git lex query '<copia/Query/being-description>' being=sylkie-glitch
+    ///   git lex query '<soul/Query/notes-tagged>' tag=ideas
+    ///                                       (a query you saved that takes a tag)
     Query {
         /// The stored query's id in angle brackets, quoted:
         /// '<soul/Query/soul-kit-recent>'. Leave it out to list them.
         name: Option<String>,
         /// Values for a saved query's parameters, each written name=value
-        /// (`being=sylkie`). The query document declares what it takes,
+        /// (`tag=ideas`). The query document declares what it takes,
         /// and of what kind; a value is text unless its parameter says
         /// otherwise.
         params: Vec<String>,
@@ -147,19 +149,17 @@ enum Commands {
     /// the union of all graphs by default.
     ///
     /// This view has no statement history: for "when did this change?"
-    /// use `git lex query`, which reads the synced store through gitlexd.
+    /// use `git lex sparql`, which reads the synced store through gitlexd.
+    /// Stored queries do not run here; run them with `git lex query '<id>'`.
     ///
     /// Examples:
     ///   git lex direct "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
-    ///   git lex direct recent
+    ///   git lex direct "SELECT ?doc WHERE { ?doc a soul:Note }"
     Direct {
-        /// SPARQL text, or the name of a saved query (`recent`, or
-        /// `kit/name` when two kits share a name)
+        /// SPARQL text
         query: String,
-        /// Values for a saved query's parameters, each written name=value
-        /// (`being=sylkie`). The query document declares what it takes,
-        /// and of what kind; a value is text unless its parameter says
-        /// otherwise.
+        /// Not accepted: parameters belong to stored queries, which run
+        /// with `git lex query '<id>' name=value`.
         params: Vec<String>,
         /// Emit SPARQL 1.1 JSON Results format on stdout. Suppresses the
         /// human-readable table and the trailing stats line (stats go to stderr).
@@ -170,8 +170,7 @@ enum Commands {
     /// the fixed save sequence — sidecar cleanup → extraction → staging →
     /// SHACL validation — failing the commit on any error. This is the ONLY
     /// entrypoint to that machinery (the old `extract`/`validate` variants
-    /// were vestigial development entrypoints; removed 2026-07-24,
-    /// Rob-ruled).
+    /// were vestigial development entrypoints and are gone).
     #[command(hide = true)]
     Hook {
         /// Hook event name (e.g., pre-commit)
@@ -252,6 +251,7 @@ enum Commands {
     Nuke,
     /// Re-download and reinstall the kit without touching content or extractions
     ///
+    /// Every kit is fetched again from GitHub at the tip of its `main` branch.
     /// Kit files always converge to the kit's version: a local file that
     /// differs is overwritten — no backup copies, the old bytes live in git
     /// history (`git log -p -- <file>`). `SOUL.md` is never overwritten.
@@ -279,7 +279,8 @@ enum Commands {
     /// the kit becomes discoverable from `ls`. Tracked in `.lex/repo.yml`'s
     /// `optional_kits:` list and updated by `kit-update`.
     KitAdd {
-        /// Kit spec (e.g., `repolex-ai/git-lex-kit-innerworld`).
+        /// Kit spec: a short name (`copia`) or `org/repo`
+        /// (`repolex-ai/git-lex-kit-copia`).
         kit: String,
     },
     /// Remove an optional kit from this repo
@@ -287,9 +288,9 @@ enum Commands {
     /// Scrubs the kit from
     /// `optional_kits:` in repo.yml and deletes `.lex/kit/{org}/{repo}/`.
     /// Will ASK before deleting the kit's content folders (e.g.
-    /// `Innerworld/`) — those contain user data.
+    /// `Copia/`) — those contain user data.
     KitRemove {
-        /// Kit spec to remove (e.g., `repolex-ai/git-lex-kit-innerworld`).
+        /// Kit spec to remove: a short name (`copia`) or `org/repo`.
         kit: String,
         /// Skip the confirmation prompt and delete content folders too.
         /// Use with care.
@@ -516,10 +517,10 @@ fn cmd_sync(rebuild: bool) -> Outcome {
                     );
                     return Ok(());
                 }
-                Err(e) if e.starts_with("no soul with first commit") => {
-                    eprintln!("gitlexd is running but does not hold this repo (it is not in ~/.lex/repos.json, or has no first commit). Syncing here.");
+                Err(git_lex::gitlexd::client::SyncError::NotHeld(e)) => {
+                    eprintln!("gitlexd is running but does not hold this repo ({e}). Syncing here.");
                 }
-                Err(e) => {
+                Err(git_lex::gitlexd::client::SyncError::Failed(e)) => {
                     return Err(Failure::new(format!("gitlexd could not sync this repo: {e}")));
                 }
             }
