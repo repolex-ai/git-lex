@@ -78,27 +78,53 @@ pub type Outcome<T = ()> = Result<T, Failure>;
 /// repo that was roughly nine thousand spawns per save.
 ///
 /// Keyed on the current directory rather than cached outright because
-/// `git lex init` does `set_current_dir` once, and a repo root cached before
-/// that would be wrong afterwards. Reading the cwd is a syscall; spawning git
-/// is not.
+/// `git lex init` changes directory once, and a repo root cached before
+/// that would be wrong afterwards.
+///
+/// Reading the current directory is not free either: the system walks up
+/// the folders to spell it, and a walk asks for the root once or more per
+/// document. So the last answer is kept and given back without asking,
+/// until this process changes directory through [`enter_dir`], which is
+/// the only way git-lex changes it.
 pub fn find_git_root() -> Option<PathBuf> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static MEMO: OnceLock<Mutex<HashMap<PathBuf, Option<PathBuf>>>> = OnceLock::new();
 
+    if let Some(root) = ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return Some(root);
+    }
     let cwd = std::env::current_dir().ok()?;
     let memo = MEMO.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = memo.lock().unwrap().get(&cwd) {
-        return hit.clone();
-    }
-    let found = git_root_uncached();
-    // Only a root that was found is remembered. "Not a repository" can stop
-    // being true while this process runs: `git lex init` asks first and
-    // runs `git init` after.
+    let kept = memo.lock().unwrap().get(&cwd).cloned();
+    let found = match kept {
+        Some(hit) => hit,
+        None => {
+            let found = git_root_uncached();
+            // Only a root that was found is remembered. "Not a repository"
+            // can stop being true while this process runs: `git lex init`
+            // asks first and runs `git init` after.
+            if found.is_some() {
+                memo.lock().unwrap().insert(cwd, found.clone());
+            }
+            found
+        }
+    };
     if found.is_some() {
-        memo.lock().unwrap().insert(cwd, found.clone());
+        *ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner()) = found.clone();
     }
     found
+}
+
+/// The repository root of the directory this process is in, once found.
+static ROOT_HERE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+/// Change this process's directory. Every change goes through here, so
+/// that [`find_git_root`] stops giving the root of the directory left.
+pub fn enter_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    std::env::set_current_dir(path)?;
+    *ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    Ok(())
 }
 
 fn git_root_uncached() -> Option<PathBuf> {

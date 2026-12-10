@@ -28,7 +28,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
 }
 
 fn check(cwd: &Path, expected: &Path) {
-    std::env::set_current_dir(cwd).unwrap();
+    git_lex::enter_dir(cwd).unwrap();
     fs::create_dir_all(expected).unwrap();
     let path = expected.join("pre-commit");
     let user = "#!/bin/sh\n# user hook stays\n";
@@ -118,6 +118,6 @@ fn effective_hooks_follow_git_topology_and_commit_cwd() {
         git(repo, &["config", "--unset", "core.hooksPath"]);
     }
     println!("relative/absolute hooksPath from nested cwd: PASS");
-    std::env::set_current_dir(&original).unwrap();
+    git_lex::enter_dir(&original).unwrap();
     fs::remove_dir_all(base).unwrap();
 }

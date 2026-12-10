@@ -51,7 +51,7 @@ fn main() {
 /// working directory, into `store` when given (the daemon's copy of the
 /// soul's store). Its output and exit status go back to the daemon.
 fn worker(path: &str, store: Option<&std::path::Path>) -> i32 {
-    if let Err(e) = std::env::set_current_dir(path) {
+    if let Err(e) = git_lex::enter_dir(path) {
         eprintln!("cannot enter {path}: {e}");
         return 1;
     }
@@ -70,7 +70,7 @@ fn worker(path: &str, store: Option<&std::path::Path>) -> i32 {
 /// `at`, and write its link birthdays beside the store, for the daemon to
 /// serve.
 fn link_birthdays(path: &str, at: &str) -> i32 {
-    if let Err(e) = std::env::set_current_dir(path) {
+    if let Err(e) = git_lex::enter_dir(path) {
         eprintln!("cannot enter {path}: {e}");
         return 1;
     }
