@@ -24,8 +24,8 @@ const MARKER_END: &str = "# --- end git-lex managed ---";
 
 // The pre-commit hook runs from the user's shell environment, not from
 // Claude Code's plugin-augmented PATH. So we can't assume `git-lex` is on
-// PATH — judges and other users may have only the bundled binary from the
-// subtext plugin installed. The hook resolves git-lex in this order:
+// PATH — a user may have only the bundled binary from the subtext plugin
+// installed. The hook resolves git-lex in this order:
 //
 //   1. `$PATH` — for users with a system install (cargo, brew, etc.)
 //   2. Newest `~/.claude/plugins/cache/repolex/subtext/*/bin/git-lex`
@@ -102,11 +102,11 @@ fn hooks_dir() -> std::io::Result<PathBuf> {
 /// extract+validate enforcement gate, so a swallowed failure here means
 /// every later commit silently skips extraction and SHACL validation.
 /// Callers must surface the error instead of printing success.
-/// Hook lines written by pre-marker-era git-lex (before the managed
-/// section existed). Scrubbed on install so upgrading an old repo REPLACES
-/// them — otherwise the broken legacy lines (`git-lex extract` /
-/// `git-lex validate` are no longer subcommands) would keep failing every
-/// commit above a perfectly good managed section.
+/// Hook lines that carry no managed-section markers but call git-lex.
+/// Scrubbed on install so the managed section REPLACES them: `git-lex
+/// extract` and `git-lex validate` are not subcommands, so a hook that
+/// keeps these lines fails every commit above a perfectly good managed
+/// section.
 const LEGACY_HOOK_LINES: &[&str] = &[
     "git-lex extract",
     "git lex extract",
@@ -126,14 +126,12 @@ fn scrub_legacy_lines(content: &str) -> String {
         .collect()
 }
 
-/// Converge the pre-commit hook before a save, healing the clone gap:
-/// `git clone` does not copy `.git/hooks`, so every fresh clone of a
-/// git-lex repo silently lost ALL save gates — cleanup, extraction,
-/// validation, identity — and `save` committed ungated without a word.
-/// (Found 2026-08-14: two independent lifecycle measurements ran in
-/// hookless clones and reported the machinery broken; the machinery was
-/// fine, the hook was absent.) Same law as the man page: a derived
-/// artifact the binary can regenerate is converged, not assumed.
+/// Converge the pre-commit hook before a save, closing the clone gap:
+/// `git clone` does not copy `.git/hooks`, so a fresh clone of a git-lex
+/// repo has NONE of the save gates — cleanup, extraction, validation,
+/// identity — and without this step `save` would commit ungated without a
+/// word. Same law as the man page: a derived artifact the binary can
+/// regenerate is converged, not assumed.
 ///
 /// Returns Ok(true) if the hook file changed (caller narrates), Ok(false)
 /// if it was already current. An error means the hook CANNOT be converged
@@ -170,9 +168,8 @@ fn install_hook_at(dir: &std::path::Path) -> std::io::Result<()> {
 
     // Markers are detected as EXACT lines, never substrings: a commented-out
     // marker ('## --- git-lex managed …') must not count as "section
-    // present" — that combination made install report success while
-    // installing nothing, silently disabling the extract+validate gate
-    // (adversarial finding 2b).
+    // present" — a substring match would make install report success while
+    // installing nothing, silently disabling the extract+validate gate.
     let starts = existing
         .lines()
         .filter(|l| l.trim() == MARKER_START)
@@ -181,7 +178,7 @@ fn install_hook_at(dir: &std::path::Path) -> std::io::Result<()> {
     if starts != ends || starts > 1 {
         // Mangled managed section (deleted marker line, merge damage,
         // duplicated section). Rewriting through it risks destroying user
-        // hook content (finding 2a) — refuse loudly instead.
+        // hook content — refuse loudly instead.
         return Err(std::io::Error::other(format!(
             "pre-commit hook at {} has a damaged git-lex managed section \
              ({starts} start marker(s), {ends} end marker(s)); fix or delete \
@@ -197,12 +194,12 @@ fn install_hook_at(dir: &std::path::Path) -> std::io::Result<()> {
         // Already has our section — replace it
         replace_managed_section(&existing, MANAGED_SECTION)
     } else {
-        // Existing hook without our section: scrub any pre-marker-era
-        // git-lex lines, then append the managed section.
+        // Existing hook without our section: scrub any unmarked git-lex
+        // lines, then append the managed section.
         let scrubbed = scrub_legacy_lines(&existing);
         let rest = scrubbed.trim();
         if rest.is_empty() || rest == "#!/bin/sh" || rest == "#!/bin/bash" {
-            // The old hook was entirely ours — start fresh.
+            // The hook held nothing but our lines — start fresh.
             format!("#!/bin/sh\n{}\n", MANAGED_SECTION)
         } else {
             let mut content = scrubbed;
@@ -253,7 +250,7 @@ pub(crate) fn remove_hook() -> bool {
     let trimmed = cleaned.trim();
 
     // If only the shebang remains, remove the file entirely. Failures are
-    // LOUD with the manual cure (review #55): remove_hook's caller is
+    // LOUD with the manual cure: remove_hook's caller is
     // `git lex nuke`, which ends with "git-lex is no longer active in this
     // repo" — a surviving managed section keeps invoking `git-lex hook
     // pre-commit` against the nuked repo and breaks every future commit
@@ -307,9 +304,8 @@ fn replace_managed_section(content: &str, replacement: &str) -> String {
 mod hook_convergence_tests {
     use super::*;
 
-    /// The exact pre-marker-era hook found live in W4R3Z's repo on
-    /// 2026-07-28 — the shape that broke every save after the binary
-    /// upgrade removed the extract/validate subcommands.
+    /// A whole hook made of unmarked git-lex lines — the shape that fails
+    /// every save, because extract and validate are not subcommands.
     const ANCIENT_HOOK: &str = "#!/bin/sh\n\
         git-lex extract\n\
         git add .lex/extract/ 2>/dev/null\n\
@@ -346,9 +342,9 @@ mod hook_marker_damage_tests {
 
     #[test]
     fn commented_out_marker_is_not_a_section() {
-        // Substring detection used to see this as "section present" and
-        // install nothing while reporting success (finding 2b). Exact-line
-        // counting sees zero real markers → the append path runs instead.
+        // Substring detection would see this as "section present" and
+        // install nothing while reporting success. Exact-line counting
+        // sees zero real markers → the append path runs instead.
         let hook = format!(
             "#!/bin/sh\n## {}\nmy-linter\n## {}\n",
             MARKER_START, MARKER_END

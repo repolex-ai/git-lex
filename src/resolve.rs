@@ -9,22 +9,22 @@
 //! ## The rules (as codified by the test suite below)
 //!
 //! 1. **No `[[wikilinks]]` in frontmatter.** If an agent writes
-//!    `assignedTo: [[w4r3z]]` the resolver rejects it with a clear error.
+//!    `assignedTo: [[alice]]` the resolver rejects it with a clear error.
 //!    The correct form is the repo-relative path
-//!    (`assignedTo: friend/w4r3z.md`).
+//!    (`assignedTo: friend/alice.md`).
 //!
 //! 2. **No `@mentions` in frontmatter.** The `@` prefix is prose syntax.
-//!    `assignedTo: @w4r3z` is rejected — write the repo-relative path
-//!    (`assignedTo: friend/w4r3z.md`) instead, per rule 3.
+//!    `assignedTo: @alice` is rejected — write the repo-relative path
+//!    (`assignedTo: friend/alice.md`) instead, per rule 3.
 //!
-//! 3. **Bare names are REJECTED** (Rob-ruled 2026-07-28). A reference is
-//!    the document's repo-relative path (`friend/selkie.md`) or a full
-//!    IRI — the graph never guesses which file a name means. The old
-//!    bare-name search made history non-deterministic (resolution depended
-//!    on which files existed at sync time).
+//! 3. **Bare names are REJECTED** (per goodlux). A reference is
+//!    the document's repo-relative path (`friend/alice.md`) or a full
+//!    IRI — the graph never guesses which file a name means. Searching
+//!    the repo for a bare name would make history non-deterministic
+//!    (resolution would depend on which files existed at sync time).
 //!
 //! 3b. **The authored identifier form is `<namespace/Class/identifier>`**
-//!    (Rob's notation ruling) — `<soul/Journal/day-7>`,
+//!    (per goodlux) — `<soul/Journal/day-7>`,
 //!    `<copia/Texture/deep-water>`. The angle brackets are DELIMITERS, the
 //!    same punctuation Turtle and SPARQL use for an address; they are
 //!    stripped, never encoded into the id. It resolves against the ONE root
@@ -75,9 +75,8 @@ pub enum ResolveResult {
 ///
 /// This is the ONLY resolution path for frontmatter ObjectProperty values.
 /// Body links are standard markdown links, handled in extraction.rs
-/// (emitting `linksTo`); the body wikilink/@mention resolvers this doc
-/// once described are retired — `[[...]]` and `@name` in a body are
-/// plain prose.
+/// (emitting `linksTo`). There is no body wikilink or @mention resolver:
+/// `[[...]]` and `@name` in a body are plain prose.
 ///
 /// See the module-level doc comment for the full rule set, and the test
 /// suite below for executable examples of each rule.
@@ -109,15 +108,15 @@ pub fn resolve_frontmatter_value(raw: &str) -> ResolveResult {
     // punctuation Turtle and SPARQL use to mean "this is an address". Their
     // whole purpose is that the namespace comes from the VALUE, so this form
     // resolves against the ONE root and NEVER against the writing document's
-    // own kit base. Before this rule the brackets were percent-encoded into
-    // the identifier and the wreckage glued under the document's kit, so
-    // `<copia/Texture/deep-water>` in a soul Note landed at
+    // own kit base. Without this rule the brackets would be percent-encoded
+    // into the identifier and the result placed under the document's kit, so
+    // `<copia/Texture/deep-water>` in a soul Note would land at
     // `https://repolex.ai/soul/%3Ccopia/Texture/deep-water%3E` — silently, and
     // as a WRONG join rather than no join, which is the worse failure.
     //
-    // This is the same assumption #104 removed from the predicate side —
-    // "the document's kit is the right namespace" — still living in the
-    // values. A value's namespace comes from the value.
+    // The predicate side follows the same principle (#104): the document's
+    // kit is not assumed to be the right namespace. A value's namespace
+    // comes from the value.
     let trimmed = raw.trim();
     if let Some(inner) = trimmed.strip_prefix('<').and_then(|r| r.strip_suffix('>')) {
         let inner = inner.trim();
@@ -152,8 +151,8 @@ pub fn resolve_frontmatter_value(raw: &str) -> ResolveResult {
     // appear in real-world URLs). Without this, oxigraph's strict NQuads
     // parser rejects entire history-walk batches when one external link
     // contains an unencoded character. `uri_encode_url` (not `_path`): an
-    // already-encoded URL's `%XX` escapes pass through untouched — the old
-    // unconditional `%`→`%25` silently rewrote `Caf%C3%A9` into a
+    // already-encoded URL's `%XX` escapes pass through untouched — an
+    // unconditional `%`→`%25` would silently rewrite `Caf%C3%A9` into a
     // different URL than the author wrote.
     if raw.starts_with("http://") || raw.starts_with("https://") {
         return ResolveResult::Iri(format!("<{}>", crate::nquad::uri_encode_url(raw)));
@@ -164,12 +163,12 @@ pub fn resolve_frontmatter_value(raw: &str) -> ResolveResult {
         return ResolveResult::Iri(format!("<{}>", crate::git::resource_uri(&crate::nquad::uri_encode_path(raw))));
     }
 
-    // Rule 3 (Rob-ruled 2026-07-28, replacing the bare-name lookup): a
-    // reference is the document's REPO-RELATIVE PATH or a full IRI — the
-    // graph never guesses. The old rule searched the repo for a file
-    // matching the bare name, which made resolution depend on which files
-    // existed at sync time (non-deterministic history, silent rebinding
-    // when a same-named file appeared). Rejected with the fix spelled out.
+    // Rule 3 (per goodlux): a reference is the document's REPO-RELATIVE
+    // PATH or a full IRI — the graph never guesses. Searching the repo for
+    // a file matching the bare name would make resolution depend on which
+    // files existed at sync time (non-deterministic history, silent
+    // rebinding when a same-named file appeared). Rejected with the fix
+    // spelled out.
     if raw.trim().is_empty() {
         return ResolveResult::Unresolved(raw.to_string());
     }
@@ -180,7 +179,7 @@ pub fn resolve_frontmatter_value(raw: &str) -> ResolveResult {
     ))
 }
 
-/// The ANGLE-BRACKET lane (Rob-ruled 2026-08-20): resolution for a property
+/// The ANGLE-BRACKET lane (per goodlux): resolution for a property
 /// whose declared range is `git-lex:Thing` — "points at a Thing, ANY class,
 /// any kit."
 ///
@@ -192,12 +191,11 @@ pub fn resolve_frontmatter_value(raw: &str) -> ResolveResult {
 ///
 /// Everything else rejects with the fix spelled out: bare paths and REAL
 /// file paths (a File is not a Thing — the address would carry `.md` and
-/// join nothing), URLs (Rob-ruled: forbidden — an external URL is not a
+/// join nothing), URLs (forbidden per goodlux — an external URL is not a
 /// Thing), bare names, and absolute IRIs inside brackets (one authored
-/// form, no aliases; the spec-is-law posture). This closes the residue the
-/// bare-value warning (2026-08-18, tr1p's report §4) could only report:
+/// form, no aliases). Rejecting is stronger than the bare-value warning:
 /// under a declared Thing range, the path lane has no correct output, so
-/// accepting the input was the bug.
+/// accepting the input would be a bug.
 pub fn resolve_thing_reference(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     let Some(inner) = trimmed.strip_prefix('<').and_then(|r| r.strip_suffix('>')) else {
@@ -331,9 +329,8 @@ mod tests {
     }
 
     /// The IRI is NOT slug-normalized. Colons, slashes, mixed case,
-    /// query strings — all preserved exactly as written. This is what
-    /// was broken in SG's claude-export bug: the old resolver stripped
-    /// colons and mangled the IRI.
+    /// query strings — all preserved exactly as written. Stripping
+    /// colons would mangle a machine-generated IRI such as the one below.
     #[test]
     fn full_iri_preserves_special_characters() {
         let iri = "https://repolex.ai/git-lex/goodlux/claude-export/Conversation/4f10a178-c0a4-41c6-b397-655d222d6202";
@@ -480,7 +477,7 @@ mod authored_identifier_tests {
         assert!(!got.contains("%3C") && !got.contains("%3E"), "{got}");
     }
 
-    /// THE point of the form, and the bug that prompted it: the namespace
+    /// THE point of the form: the namespace
     /// comes from the VALUE, never from the document doing the writing. A
     /// copia Texture referenced from a soul Note is a copia Texture.
     #[test]
@@ -495,7 +492,7 @@ mod authored_identifier_tests {
         );
     }
 
-    /// tr1p's invariant: for a document carrying `id`, the resolved id must
+    /// Invariant: for a document carrying `id`, the resolved id must
     /// be the same string as the document's own Thing subject. If these ever
     /// diverge, the keystone property points at a mangled twin of the very
     /// node it names.
@@ -542,7 +539,7 @@ mod authored_identifier_tests {
         }
     }
 
-    /// Range git-lex:Thing (Rob-ruled 2026-08-20): the identifier form and
+    /// Range git-lex:Thing (per goodlux): the identifier form and
     /// ONLY the identifier form. Paths (even real ones), URLs, bare names,
     /// absolute IRIs inside brackets — all reject with the fix spelled out.
     #[test]

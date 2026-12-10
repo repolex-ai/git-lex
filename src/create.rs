@@ -1,5 +1,5 @@
 //! `git lex list` + `git lex create` — doctype discovery and document
-//! scaffolding. Extracted from main.rs (#39, task #92).
+//! scaffolding.
 
 use std::fs;
 use git_lex::{Failure, Outcome};
@@ -200,11 +200,10 @@ pub(crate) fn cmd_create(
     };
 
     // Generate filename from instance ID (becomes both filename and classId
-    // value). TODO(w4r3z, Day 38) RESOLVED (selkie's incident, 2026-08-10,
-    // was its predicted consequence): the default survives but is no longer
-    // silent — a defaulted id is the FIRST line of output, teaching the id
-    // argument exists — and the exists-collision goes through `fail` (exit 1),
-    // so two id-less creates can no longer fight quietly over one file.
+    // value). With no id the default is "untitled", and it is never silent:
+    // a defaulted id is the FIRST line of output, teaching that the id
+    // argument exists, and the exists-collision goes through `fail` (exit 1),
+    // so two id-less creates cannot fight quietly over one file.
     let id_str = instance_id.unwrap_or("untitled");
     // The slug is the id: it names the file and fills the frontmatter, so
     // the two always agree and the address stays valid inside `<...>`.
@@ -281,11 +280,10 @@ pub(crate) fn cmd_create(
         if prop_name == &class_id_field && instance_id.is_some() {
             fm.push_str(&format!("{}: \"{}\"{}\n", key, slug, comment_suffix));
         } else if prop_name == "id" && instance_id.is_some() {
-            // The UNIVERSAL id (git-lex:id, Rob-ruled 2026-08-21): the
-            // Thing's full address, pre-filled in final form. Scaffolded
-            // ALONGSIDE the per-class id during the transition window —
-            // the one-swoop removal of the per-class fields comes after
-            // the fleet migrates and the kits deprecate them.
+            // The UNIVERSAL id (git-lex:id, per goodlux): the Thing's full
+            // address, pre-filled in final form. Scaffolded ALONGSIDE the
+            // per-class id for as long as kits still declare the per-class
+            // fields.
             fm.push_str(&format!(
                 "{}: <{}/{}/{}>{}\n",
                 key, short, class_name, slug, comment_suffix
@@ -293,7 +291,7 @@ pub(crate) fn cmd_create(
         } else if prop_name == "author" && let Some(author) = &author {
             // Who is writing, and on what model when that can be read.
             // Filled in here once; save never touches it, so a second
-            // author can be added by hand (goodlux, 2026-11-22).
+            // author can be added by hand (per goodlux).
             fm.push_str(&format!("{}: \"{}\"{}\n", key, author, comment_suffix));
         } else if prop_name == "agentEmail" && class_name == "Agent" {
             // Auto-fill agentEmail for Agent type
@@ -314,8 +312,8 @@ pub(crate) fn cmd_create(
     fs::write(&filepath, &fm).expect("failed to create document");
 
     // Document URI = <derived a-box base>/{path} — resource_uri derives the
-    // base per repo (kit short name, else repo name; NEVER hardcoded —
-    // Rob-ruled 2026-07-28), so the JSON payload matches what the
+    // base per repo (kit short name, else repo name; NEVER hardcoded,
+    // per goodlux), so the JSON payload matches what the
     // extraction pipeline will produce on the next sync. A soul-kit repo
     // gets https://repolex.ai/soul/{path}; other kits get their own base.
     let rel = filepath.strip_prefix(&root).unwrap_or(&filepath);
@@ -331,7 +329,7 @@ pub(crate) fn cmd_create(
         });
         println!("{}", serde_json::to_string(&out).unwrap());
     } else {
-        // Output layout is selkie's (incident doc, 2026-08-10): agents trim
+        // Output layout: agents trim
         // command output and keep the TAIL, so state changes must survive
         // `| tail -3` — the defaulted-id warning comes first, instructions
         // live in the middle, and the created path is repeated as the LAST
@@ -346,10 +344,10 @@ pub(crate) fn cmd_create(
         }
         println!("Created: {}", display_path);
         // Class-level annotations, one lookup for both: the rdfs:comment
-        // prints as plain text (no "Type:" label — Rob, 2026-08-26: "just
-        // print the text"), the authoringGuidance as a block below.
+        // prints as plain text (no "Type:" label, per goodlux), the
+        // authoringGuidance as a block below.
         // Terminal-only — the created DOCUMENT is not a delivery surface
-        // (ruled in the property's own declaration; the same text lands
+        // (the property's own declaration says so; the same text lands
         // permanently in the class's __<Class>.md template), and --json
         // keeps its shape.
         let authoring = ontology::get_class_authoring(&kit, &class_name);
@@ -360,8 +358,8 @@ pub(crate) fn cmd_create(
         // frontmatter" means something without opening the file. The classId
         // is auto-filled when an id was given, so it drops off the list.
         // `id` is filled whenever an id was given, and `author` whenever the
-        // writer could be read; neither is empty (th34, 2026-11-28: the
-        // list named a filled id as empty). Fields the writer never fills
+        // writer could be read; neither is empty, so neither is listed.
+        // Fields the writer never fills
         // are not listed either.
         let author_filled = crate::save::author_name().is_some();
         let empty_required: Vec<&str> = properties.iter()

@@ -6,8 +6,7 @@
 //! because the sync engine assumes the process's working directory is the
 //! repository — the git-root lookup, the IRI base cache in git.rs and the
 //! bare `git` calls all read it. One process per sync keeps every one of
-//! those assumptions true and lets souls sync in parallel (goodlux,
-//! 2026-09-22: option A).
+//! those assumptions true and lets souls sync in parallel (per goodlux).
 //!
 //! RocksDB lets one process open a store, so the worker cannot write the
 //! store the daemon is serving. It writes a copy instead (#46): the daemon
@@ -238,7 +237,7 @@ impl Daemon {
     /// since the last look, starting its loops. Called when a request names
     /// a soul that is not held: `git lex init` registers the repository and
     /// the first save, sync or query after it lands here, so a new
-    /// repository needs no restart (goodlux, 2026-09-22). Returns how many
+    /// repository needs no restart (per goodlux). Returns how many
     /// joined.
     pub fn refresh(self: &Arc<Self>) -> usize {
         let held: Vec<String> = self.souls().iter().map(|s| s.genesis.clone()).collect();

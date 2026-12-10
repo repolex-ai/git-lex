@@ -1,5 +1,5 @@
 //! `git lex save` + the pre-commit gates — identity resolution, validation,
-//! extraction. Extracted from main.rs (#39, task #92).
+//! extraction.
 
 use std::process::Command;
 use git_lex::{Failure, Outcome};
@@ -23,7 +23,7 @@ use git_lex::{ontology, soul_md, spo_events};
 // ─── git lex save ──────────────────────────────────────────────
 
 /// Resolve the agent's git identity for this commit. THREE sources, in
-/// precedence order (C23 fix, Day 40 — the resolver is now 3-of-3, not 2-of-3):
+/// precedence order:
 ///
 /// 1. **Process environment** — `GIT_AUTHOR_NAME` + `GIT_AUTHOR_EMAIL`. The
 ///    *live-session / squad-repo* case: the agent's Claude Code session injects
@@ -34,8 +34,8 @@ use git_lex::{ontology, soul_md, spo_events};
 ///    human-edited source of truth for identity. settings.json is *derived from*
 ///    repo.yml at init/kit-update time, so when they disagree repo.yml is the
 ///    authoritative one (settings.json is a stale cache). Reading repo.yml HERE
-///    is what fixes the frozen-config trap: edit repo.yml and identity takes
-///    effect immediately, no kit-update required.
+///    means an edit to repo.yml takes effect immediately, with no kit-update
+///    required.
 ///
 /// 3. **`<root>/.claude/settings.json`** env block (read as data) — the last
 ///    fallback, for repos that predate the repo.yml identity fields or where
@@ -63,10 +63,9 @@ fn resolve_agent_identity(root: &std::path::Path) -> Option<(String, String)> {
         }
 
     // 3. .claude/settings.json env block — last fallback, read through the
-    //    module that WRITES that block (review #38: reader and writer of
-    //    the env schema live in one file, so the schema can't drift apart
-    //    across an unrelated module boundary again — the .env retirement
-    //    already proved this block's location migrates).
+    //    module that WRITES that block: reader and writer of the env schema
+    //    live in one file, so the schema cannot drift apart across a module
+    //    boundary when the block's location moves.
     if let Some(id) = harness::claude::read_identity_env(root) {
         return Some(id);
     }
@@ -95,8 +94,8 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     };
     let root = require_git_root()?;
     // Only `git lex init` creates `.lex/` (git-lex#47). A save in a
-    // repository that was never set up used to create `.lex/`, install the
-    // hook, commit, and register the repository on this machine.
+    // repository that was never set up must not create `.lex/`, install the
+    // hook, commit, or register the repository on this machine.
     git_lex::require_lex_repo(&root)?;
 
     // Identity floor: a soul repo without its root SOUL.md must not save
@@ -104,16 +103,12 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     soul_md::require_soul_md(&root)?;
 
     // ...and the file EXISTING is not the same as its identity being right.
-    // soulId is derived from the genesis sha and the code says so twice — the
-    // module header calls the IRI "DERIVED, never stored" and the heal message
-    // tells the agent never to edit it by hand. But until now the only two
-    // places that enforced it were `init` and `kit-update`. save checked
-    // existence and nothing else, so a hand-edited soulId committed cleanly,
-    // the store derived the Thing IRI straight from it, and the next
-    // kit-update silently revoked the identity the soul had been walking
-    // around under in between. @w3bl0rd reproduced exactly that: kira set
-    // hers to `kira`, saved, and the store minted .../Soul/kira without a
-    // word of objection.
+    // soulId is derived from the genesis sha, never stored and never edited
+    // by hand. `init` and `kit-update` enforce that, and save must too: if
+    // save checked existence and nothing else, a hand-edited soulId would
+    // commit cleanly, the store would derive the Thing IRI straight from it,
+    // and the next kit-update would silently revoke the identity the soul
+    // had carried in between.
     //
     // Heal here rather than refuse: the correct value is derived, so there is
     // nothing for the agent to decide, and heal_soul_id already says loudly
@@ -140,8 +135,8 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     }
 
     // Hook floor: `git clone` does not copy .git/hooks, so a fresh clone
-    // silently loses EVERY save gate — and until 2026-08-14 save committed
-    // ungated without a word. Converge the hook before anything else; if it
+    // silently loses EVERY save gate, and a save there would commit ungated
+    // without a word. Converge the hook before anything else; if it
     // cannot be converged, refuse (a save without the hook is a save
     // without gates, and a gate that can't run must not pretend it passed).
     if git_lex::layout::lex_dir(&root).exists() {
@@ -160,7 +155,7 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     // Resolve the agent's identity — THREE sources in precedence order
     // (see resolve_agent_identity): env (squad-repo case where the soul
     // session injects GIT_AUTHOR_*), then .lex/repo.yml (authoritative,
-    // travels with the soul — the C23 Day-40 fix), then settings.json
+    // travels with the soul), then settings.json
     // (legacy soul-repo case). Hard-fail otherwise — saving with the wrong
     // identity (e.g. user's global gitconfig leaking in) is worse than not
     // saving.
@@ -170,7 +165,7 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
             return Err(Failure::new([String::from("fatal: no agent identity configured."), String::new(), String::from("Couldn't resolve an author identity from any of:"), String::from("  - agent_name: / agent_email: in .lex/repo.yml (the simplest fix:"), String::from("    add those two lines there and save again)"), String::from("  - GIT_AUTHOR_NAME / GIT_AUTHOR_EMAIL in the environment"), format!("  - {}/.claude/settings.json", root.display()), String::new(), String::from("Agent repos: `git lex kit-update` refreshes identity; squad repos get"), String::from("env vars injected by your agent session's settings.")].join("\n")));
         }
     };
-    // Who is saving (goodlux, 2026-11-15): the agent whose SESSION this is,
+    // Who is saving (per goodlux): the agent whose SESSION this is,
     // not the folder being saved in. When a harness places the session in a
     // soul that holds a bound key (src/identity.rs), the commit is that
     // agent's: its name as author and committer, its key as the signature.
@@ -179,10 +174,10 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     // nothing here changes: the identity resolved above stands, unsigned.
     //
     // The signing agent's name and email come from ITS soul: repo.yml when
-    // it has both, else the same sources save has always read, looked up
-    // in that soul (a soul whose repo.yml lacked agent_email saved
-    // unsigned without a word, found on the first Antigravity bind,
-    // 2026-11-15). A bound agent whose name cannot be found is refused:
+    // it has both, else the sources resolve_agent_identity reads, looked up
+    // in that soul (otherwise a soul whose repo.yml lacks agent_email would
+    // save unsigned without a word). A bound agent whose name cannot be
+    // found is refused:
     // an agent with a key never saves unsigned by accident.
     let bound = git_lex::identity::session_signer().map(|s| (s.key, s.soul));
     let signer = match bound {
@@ -217,8 +212,8 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     // Exists because `verify` audits the STORE while the gates live on the
     // WRITE path, and a clean-tree save short-circuits before any gate: a
     // repo could be write-dead with NO command able to say so until the
-    // moment a real write is needed (W3BL0RD's receipt, 2026-08-06: verify
-    // ALL CHECKS PASSED on a repo that could not save). Known fidelity gap:
+    // moment a real write is needed (verify can pass every check on a repo
+    // that cannot save). Known fidelity gap:
     // a real save stages deletions before the hook, so its sidecar cleanup
     // sees them; the probe stages nothing and skips that pass.
     if dry_run {
@@ -239,16 +234,17 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     // substrate list comes from `.lex/repo.yml`'s `substrates:` field
     // (explicit override) or auto-detection from on-disk markers
     // (.claude/, .hermes/, .gemini/). Falls back to Claude if nothing
-    // is detected, preserving pre-multi-substrate behavior.
+    // is detected.
     harness::sync_all(&root);
 
 
     // Orphaned-sidecar convergence (#107, same ethos as the hook floor
     // above): a sidecar whose source document is gone can only come from a
-    // raw git delete/rename outside save (historically: hookless clones).
+    // raw git delete/rename outside save (a clone without the hook, say).
     // The staged-changes cleanup in the hook can't see it — nothing is
-    // staged on a clean tree, so save printed "Nothing to save" OVER the
-    // damage while verify's check 6a reported it with no way to heal.
+    // staged on a clean tree, so without this step save would print
+    // "Nothing to save" over the damage while verify's check 6a reported
+    // it with no way to heal.
     // Removing the orphan here makes it a staged deletion below: this save
     // carries it, and the next sync retracts its facts honestly.
     let orphans = spo_events::remove_orphaned_sidecars(&root);
@@ -265,8 +261,7 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
 
     // The managed .gitignore block is made current before anything is
     // staged, so a machine-local store is never swept in because the soul
-    // has not run kit-update since the store appeared (Punctum's store was
-    // committed in nine souls this way, 2026-11-28).
+    // has not run kit-update since the store appeared.
     git_lex::kit::ensure_engine_gitignore(&root);
 
     // Add everything, commit; the pre-commit hook handles extract + validate
@@ -278,12 +273,12 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
         return Err(Failure::new("fatal: git add failed"));
     }
 
-    // Markdown link healing (Rob-ruled 2026-08-14, lifecycle spec ruling
-    // 1): staged .md renames pull every inline link that pointed at the
-    // old path onto the new one — same commit, every edited file named.
-    // A healer that cannot run fails the save: proceeding would commit a
-    // rename while silently breaking the links the ruling promises to
-    // carry ("a gate that can't run must not pretend it passed").
+    // Markdown link healing (per goodlux): staged .md renames pull every
+    // inline link that pointed at the old path onto the new one — same
+    // commit, every edited file named. A healer that cannot run fails the
+    // save: proceeding would commit a rename while silently breaking the
+    // links healing promises to carry (a gate that can't run must not
+    // pretend it passed).
     match crate::heal::heal_staged_renames(&root) {
         Ok(report) if !report.is_empty() => {
             let total: usize = report.iter().map(|(_, n)| n).sum();
@@ -308,9 +303,9 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
         .status();
     if diff.map(|s| s.success()).unwrap_or(false) {
         // Name the repo: save targets the CWD's repo, and an agent shell's cwd
-        // drifts (Day 120: a save fired from another repo's dir reported
-        // "nothing to save" while the intended repo sat modified — the bare
-        // message was a null signal indistinguishable from a clean save).
+        // drifts. A save fired from another repo's dir would report "nothing
+        // to save" while the intended repo sat modified, and a bare message
+        // would be indistinguishable from a clean save.
         println!("Nothing to save (no changes) in {}", root.display());
         return Ok(());
     }
@@ -320,8 +315,8 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
         commit.args(git_lex::identity::signing_args(key));
     }
     // Author and committer are the same agent on every save, signed or not
-    // (goodlux, 2026-11-15). git takes the committer from its own config
-    // when the harness sets no GIT_COMMITTER_* variables, which recorded the
+    // (per goodlux). git takes the committer from its own config when the
+    // harness sets no GIT_COMMITTER_* variables, which would record the
     // machine's human as the committer of an agent's save.
     commit
         .env("GIT_COMMITTER_NAME", &author_name)
@@ -337,9 +332,8 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     };
     let head_before = head();
     let status = commit.status();
-    // git can make the commit and still exit with an error (seen 2026-11-23:
-    // "NOTHING WAS COMMITTED" printed, yet the commit was there with this
-    // message). What happened is decided by HEAD, not by the exit code: if
+    // git can make the commit and still exit with an error, in which case
+    // reporting "NOTHING WAS COMMITTED" would be false. What happened is decided by HEAD, not by the exit code: if
     // HEAD moved, the save happened. The exit status is still printed, so
     // the cause can be found the next time.
     let committed_anyway = match &status {
@@ -354,7 +348,7 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     };
     match status {
         Ok(s) if s.success() || committed_anyway => {
-            // The reconciler teaching line (selkie's incident, link 4): save
+            // The reconciler teaching line: save
             // RECONCILES the working tree into git + graph — additions,
             // edits, AND deletions — and derived state under .lex/ is not
             // the caller's problem. Printed on every save so the mental
@@ -368,20 +362,15 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
             println!("Saved in {}: {} [as {}]", root.display(), message, author);
             // Tell gitlexd, if it runs, that HEAD moved: one request, no
             // wait, and nothing said when no gitlexd is there. The sync
-            // that used to run in this process now runs in the daemon.
+            // runs in the daemon, not in this process.
             git_lex::gitlexd::client::nudge(&root);
 
             // The commit is real, but it must not be the last word when part
-            // of the save did not happen. @w3bl0rd carried four dead skills
-            // for four months because the failures printed ABOVE this line
-            // every single time.
-            // Author-actionable diagnostics get a COUNT below the success
-            // line. @w3bl0rd-web, 2026-08-27: they print above it, which is the
-            // same channel that hid four skill-sync failures on every save for
-            // nineteen days, because nobody reads upward from "Saved". This does
-            // not move or reshape those lines — it puts the number where the eye
-            // lands, and stays compatible with whatever shape the stream itself
-            // ends up with.
+            // of the save did not happen. Failures and author-actionable
+            // diagnostics print ABOVE the success line, and nobody reads
+            // upward from "Saved", so each gets a COUNT below it. This does
+            // not move or reshape those lines — it puts the number where the
+            // eye lands.
             let author_warnings = git_lex::nquad::author_warning_count();
             if author_warnings > 0 {
                 eprintln!(
@@ -486,11 +475,10 @@ pub(crate) fn cmd_validate(all: bool) -> Outcome<bool> {
         }
     };
 
-    // Shapes come from ontology.rs's canonical resolver (review #14) — the
-    // ONE owner of the shapes-path rule. This fn used to hand-build the
-    // path, re-creating the exact divergence the resolver's own doc records
-    // (task #29: a stale kit/-tier copy shadowing canonical shapes) and
-    // skipping its shadow-fossil audit warning.
+    // Shapes come from ontology.rs's canonical resolver — the ONE owner of
+    // the shapes-path rule. Hand-building the path here would let a stale
+    // kit/-tier copy shadow the canonical shapes and would skip the
+    // resolver's warning about such a copy.
     //
     // SCOPE: the domain kit first, then every other installed kit with
     // shapes (below). frontmatter_to_turtle reads one kit's keys per call,
@@ -536,8 +524,8 @@ pub(crate) fn cmd_validate(all: bool) -> Outcome<bool> {
         validate_document(filepath, &root, &kit, &compiled_shapes, &mut tally);
     }
     // Every other installed kit's documents are judged by that kit's own
-    // shapes (w3bl0rd, 2026-11-28: copia documents were never validated, so
-    // `affordance: "flying"` passed). Extraction reads one kit's keys at a
+    // shapes; otherwise a second kit's documents would never be validated
+    // and an out-of-range value in one would pass. Extraction reads one kit's keys at a
     // time, so each kit's pass sees only its own documents. A kit that
     // ships no shapes (base) is skipped.
     for other in git_lex::installed_kit_specs(&root) {
@@ -577,15 +565,14 @@ pub(crate) fn cmd_validate(all: bool) -> Outcome<bool> {
 /// The verdict when the kit has no installed shapes: pass when its ontology
 /// declares no document classes, block when shapes should exist.
 fn verdict_without_shapes(kit: &str) -> bool {
-    // Two very different "no shapes" cases (found live by the fresh
-    // base-kit-only init receipt, review #12 sweep):
+    // Two very different "no shapes" cases:
     // - the kit's ontology yields NO shapes (base ships engine vocab
     //   only, no document classes) → there is genuinely nothing to
     //   validate; the gate passes (blocking every commit of a
     //   base-kit repo forever is not a gate, it's a wall);
     // - the kit's ontology WOULD yield shapes but they're not
     //   installed → broken/partial install; a gate that can't run
-    //   must not pretend it passed (Rob-ruled 2026-07-29).
+    //   must not pretend it passed (per goodlux).
     // Deciding which by re-deriving from the source TTL — the same
     // generator init/kit-update run.
     match crate::shacl::generate_shacl_shapes(kit) {
@@ -610,10 +597,10 @@ fn verdict_without_shapes(kit: &str) -> bool {
 /// saying why, when they are installed but unusable.
 fn compile_shapes(kit: &str, shapes_ttl: &str) -> Option<ShaclSchemaIR> {
     // CORRUPT shapes = same law as MISSING shapes (verdict_without_shapes):
-    // a gate that can't run must not pretend it passed (Rob-ruled
-    // 2026-07-29). These four arms used to `return true` — a broken shapes
-    // file waved every save through while printing an error nobody was
-    // required to read. All four are the identical cure: kit-update
+    // a gate that can't run must not pretend it passed (per goodlux).
+    // Returning a pass from any of these four arms would let a broken
+    // shapes file wave every save through while printing an error nobody
+    // is required to read. All four have the same cure: kit-update
     // regenerates shapes.
     let shapes_broken = |stage: &str, e: &dyn std::fmt::Display| -> Option<ShaclSchemaIR> {
         eprintln!("fatal: kit '{}' shapes are installed but unusable — {stage}: {e}", kit);
@@ -622,7 +609,7 @@ fn compile_shapes(kit: &str, shapes_ttl: &str) -> Option<ShaclSchemaIR> {
         None
     };
     // Strict: in lax mode the reader skips what it cannot parse, so a
-    // garbled shapes file read as an EMPTY set of shapes, and empty shapes
+    // garbled shapes file reads as an EMPTY set of shapes, and empty shapes
     // pass every document — the exact wave-through the law above forbids.
     let shapes_graph = match InMemoryGraph::from_reader(
         &mut shapes_ttl.as_bytes(), "shapes", &RDFFormat::Turtle, None, &ReaderMode::Strict,
@@ -665,10 +652,9 @@ fn validate_document(
 ) {
     if !filepath.to_string_lossy().ends_with(".md") { return; }
     // __ClassName.md templates are kit-owned scaffolds, never documents.
-    // They were previously invisible here by accident (all-null values →
-    // no triples → Ok(None)); now that a classed document emits its type
-    // even with no values, the skip must be explicit — the same filter
-    // extraction's own walker applies.
+    // A classed document emits its type even with no values, so an
+    // all-null template would be judged as a document; the skip must be
+    // explicit — the same filter extraction's own walker applies.
     if git_lex::nquad::is_template(filepath) { return; }
     let ttl = match frontmatter_to_turtle(filepath, root, kit) {
         Ok(Some(t)) => t,
@@ -684,7 +670,7 @@ fn validate_document(
     tally.files += 1;
 
     // Parse this file's Turtle into RdfData
-    // Every failure arm below COUNTS as a violation (review #24): a
+    // Every failure arm below COUNTS as a violation: a
     // file whose extracted Turtle can't parse, load, or validate is a
     // file the gate could not judge — and a gate that can't run must
     // not pretend it passed (same law as the missing-shapes arm above).
@@ -724,9 +710,8 @@ fn validate_document(
                 for result in report.results() {
                     let msg = plain_counts(&plain_values(result.message().unwrap_or("(no message)")));
                     // Name the PROPERTY: "MinCount(1) not satisfied" alone
-                    // tells the author nothing about which field to fix
-                    // (selkie's incident — three empty identity fields,
-                    // zero named). Local name is enough; the file line
+                    // tells the author nothing about which field to fix.
+                    // Local name is enough; the file line
                     // above scopes the kit.
                     match result.path().and_then(path_name) {
                         Some(pred) => {
@@ -779,7 +764,7 @@ fn plain_values(msg: &str) -> String {
 /// `QualifiedValueShape: only 0 nodes conform to shape
 /// urn:git-lex:a-reference-to:Outfit:rule-3, which is less than minCount: 1.
 /// Focus node: <...>`; the author needs `names 0 Outfit; at least 1 is
-/// needed` (th34, 2026-11-28).
+/// needed`.
 fn plain_counts(msg: &str) -> String {
     let marker = format!("shape {}", crate::shacl::REFERENCE_SHAPE);
     let Some(i) = msg.find(&marker) else { return msg.to_string() };
@@ -799,8 +784,9 @@ fn plain_counts(msg: &str) -> String {
 
 /// The property a SHACL path names. A property with an equivalent spelling
 /// in another ontology is checked through an alternative path (`git-lex:service`
-/// or `subtexture:service`); its first member is the name the author wrote
-/// (nug3, 2026-11-28: a missing `service` printed no property at all).
+/// or `subtexture:service`); its first member is the name the author wrote.
+/// Without this arm a violation on such a property would print no property
+/// name at all.
 fn path_name(path: &rudof_rdf::rdf_core::SHACLPath) -> Option<String> {
     use rudof_rdf::rdf_core::SHACLPath;
     match path {
@@ -832,13 +818,11 @@ fn report_validation(tally: &ValidationTally, start: Instant) -> bool {
 
 
 
-// `cleanup_orphaned_sidecars` was deleted in Phase 3 of the history-graph
-// work (2026-04-11). Its replacement is `spo_events::cleanup_sidecars_for_
-// staged_changes()` which asks git for the staged change set instead of
-// walking the filesystem — fixes the macOS APFS case-insensitivity bug
-// and adds rename-as-move support so expensive-to-regenerate sidecars
-// (future `.haiku.spo` subagent output) survive folder renames without
-// re-running extractors.
+// Sidecar cleanup lives in `spo_events::cleanup_sidecars_for_staged_changes()`,
+// which asks git for the staged change set instead of walking the
+// filesystem: that is correct on case-insensitive filesystems, and it
+// treats a rename as a move, so sidecars that are expensive to regenerate
+// survive folder renames without re-running extractors.
 
 /// Paths under `.lex/extract/` whose working-tree bytes differ from what the
 /// index holds — i.e. extraction artifacts that were rewritten but are not
@@ -890,7 +874,7 @@ pub(crate) fn hook_pre_commit() -> Outcome {
     // machine-local (the git-lex code repo dogfoods this way) — nothing is
     // committed, so no committed-sidecar divergence is possible. Skip
     // staging rather than fatal on `git add` refusing an ignored path,
-    // which broke every commit in such repos (2026-08-04).
+    // which would break every commit in such repos.
     let root = git_lex::require_git_root()?;
     let lex_ignored = Command::new("git").args(["check-ignore", "-q", ".lex"])
         .current_dir(&root)
@@ -907,12 +891,13 @@ pub(crate) fn hook_pre_commit() -> Outcome {
             return Err(Failure::new("fatal: failed to stage extraction artifacts (.lex/extract/)"));
         }
         // ...and check that it took. `git add` reporting success is not the
-        // same as the index holding what is on disk: on lUX, 12,102 extract
-        // files were written correctly during the hook, the add reported
-        // success, and the commit carried the PREVIOUS run's bytes anyway.
-        // They arrived one commit late, swept in by the next save's
-        // `git add -A`. For that whole window the graph answered with
-        // predicates the documents no longer used, and every gate passed.
+        // same as the index holding what is on disk: extract files can be
+        // written correctly during the hook, the add can report success,
+        // and the commit can still carry the PREVIOUS run's bytes. They
+        // would arrive one commit late, swept in by the next save's
+        // `git add -A`, and for that whole window the graph would answer
+        // with predicates the documents no longer use while every gate
+        // passed.
         //
         // The invariant is one line of git: nothing under .lex/extract/ may
         // differ between the working tree and the index once staging is
@@ -946,8 +931,8 @@ pub(crate) fn hook_pre_commit() -> Outcome {
 
 /// The model running this session, read and never guessed: a name the
 /// environment states, else the last model named in the harness's own
-/// session log. None when nothing says (goodlux, 2026-11-22: no
-/// written-in model names).
+/// session log. None when nothing says: no model name is written into the
+/// code (per goodlux).
 pub(crate) fn runtime_model() -> Option<String> {
     for var in ["SUBSTRATE", "ANTIGRAVITY_MODEL", "GEMINI_MODEL", "CLAUDE_MODEL"] {
         if let Ok(val) = std::env::var(var)
@@ -959,7 +944,7 @@ pub(crate) fn runtime_model() -> Option<String> {
     claude_session_model().or_else(antigravity_session_model)
 }
 
-/// Who is writing, for a new document's `author` line: `w4r3z-on-<model>`
+/// Who is writing, for a new document's `author` line: `<username>-on-<model>`
 /// for a squaddie whose model can be read, the bare username when it
 /// cannot, and the bare username of the person this machine belongs to
 /// when no harness is running. None when the session belongs to nobody
@@ -1133,8 +1118,8 @@ fn summarize_extract(
 /// The extract files that passed the save's checks, and what each check
 /// needs from them, kept between saves in `.lex/_ignore/extract-checks.json`.
 ///
-/// A save used to read every extract file to check its format and to find
-/// the Thing and the references in it. A file whose size and times are
+/// Checking an extract file means reading it for its format and for the
+/// Thing and the references in it. A file whose size and times are
 /// what they were when it last passed is not read: its summary is taken
 /// from here. Whether ids collide and whether a reference's target exists
 /// are still asked across all files on every save; only the reading is
@@ -1208,10 +1193,10 @@ pub(crate) fn cmd_extract() -> Outcome {
 
     // Clean up .spo sidecars for .md files that are being deleted or
     // renamed in the currently-staged commit. Uses git to detect the
-    // change set — exact-case, handles rename-as-move so future subagent-
-    // driven `.haiku.spo` content survives folder renames without
-    // regeneration. Replaces the old cleanup_orphaned_sidecars walker that
-    // was buggy on macOS APFS (case-insensitive `Path::exists()`).
+    // change set — exact-case, and a rename is a move, so sidecars that are
+    // expensive to regenerate survive folder renames. A filesystem walk
+    // would be wrong on a case-insensitive filesystem, where
+    // `Path::exists()` matches a path that differs only in case.
     //
     // See src/spo_events.rs (module header) and docs/history.md for the
     // design.
@@ -1238,8 +1223,8 @@ pub(crate) fn cmd_extract() -> Outcome {
     // Run the ONE working-tree walk: frontmatter + markdown links, writing
     // both sidecar families (.fm.spo/.md.spo) in a single read + parse per
     // document. build_nquads is off — save needs the gates and the sidecars,
-    // and used to build the full now-graph text only to discard it here.
-    // Extraction errors join the save gate (review #23): an unextractable
+    // not the full now-graph text.
+    // Extraction errors join the save gate: an unextractable
     // doc keeps a stale sidecar. The context is built here and shared with
     // the identity gate below.
     let walk_opts = nquad::NowWalkOpts { write_sidecars: true, build_nquads: false };
@@ -1260,11 +1245,6 @@ pub(crate) fn cmd_extract() -> Outcome {
             (errs, None)
         }
     };
-
-    // (The .jsonl session extractor ran here 2026-04→08: claude-code-kit
-    // only, 13 ad-hoc operators no ontology declared, zero sidecars ever
-    // produced in any live repo. Deleted Rob-ruled 2026-08-01 — transcript
-    // analytics is ravel's domain.)
 
     // The checks on what extraction left under .lex/extract/. Every extract
     // file is looked at; one whose size and times are what they were when
@@ -1524,9 +1504,9 @@ mod extract_staging_gate_tests {
     fn repo() -> Tmp {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        // Two tests starting in the same clock tick got the same folder
-        // and fought over its git config (seen 2026-11-15); the counter
-        // makes the name unique within the process.
+        // Two tests starting in the same clock tick would get the same
+        // folder and fight over its git config; the counter makes the name
+        // unique within the process.
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let dir = Tmp(std::env::temp_dir().join(format!("glx-gate-{}-{nanos}-{n}", std::process::id())));
@@ -1574,8 +1554,8 @@ mod extract_staging_gate_tests {
 mod validate_piece_tests {
     use super::*;
 
-    /// A garbled shapes file blocks; it used to read as no shapes at all,
-    /// which passed every document.
+    /// A garbled shapes file blocks; read as no shapes at all, it would
+    /// pass every document.
     #[test]
     fn garbled_shapes_block_instead_of_passing() {
         assert!(compile_shapes("t", "this is not turtle {").is_none());

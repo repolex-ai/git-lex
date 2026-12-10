@@ -6,9 +6,9 @@
 //! `load_lex_nquads`) live in `nquad.rs`; the git layer is
 //! `generate_git2_nquads` in `git2_nquads.rs`.
 //!
-//! Peeled out of `main.rs` during modularization. No behavior changes.
-//! (The Day-48 two-type-emitters drift NOTE that lived here is resolved:
-//! both paths now call `ontology::resolve_class_segment`, one casing rule.)
+//! This validate path and the graph path in `nquad.rs` both call
+//! `ontology::resolve_class_segment`, so there is one casing rule for a
+//! document's class.
 
 use std::fs;
 
@@ -16,9 +16,9 @@ use crate::resolve_kit_spec;
 
 
 /// Escape a string for a Turtle double-quoted literal. Backslash FIRST,
-/// then quote — escaping only the quote produced invalid Turtle for any
-/// value containing a backslash, which made rudof's parse fail and the
-/// whole file silently skip validation (adversarial finding 4b).
+/// then quote — escaping only the quote would produce invalid Turtle for
+/// any value containing a backslash, which makes rudof's parse fail and the
+/// whole file silently skip validation.
 fn turtle_escape(v: &str) -> String {
     v.replace('\\', "\\\\").replace('"', "\\\"")
 }
@@ -148,11 +148,10 @@ pub fn flatten_yaml(prefix: &str, value: &serde_yaml::Value, lines: &mut Vec<Str
 /// resolvable internal links, `md.externalLink` / `md.unresolvedLink` for
 /// the rest. THE one markdown-link extractor — the now-graph walk in
 /// nquad.rs is its single caller and both surfaces (`.md.spo` sidecar +
-/// graph emission) come from that one call per document (th34 #5: `git lex
-/// query` saw zero document-to-document edges while the synced store held
-/// 113 — one extractor, one resolution policy, so the views can never
-/// resolve links differently; the separate sidecar walk this doc once
-/// named is retired).
+/// graph emission) come from that one call per document: one extractor,
+/// one resolution policy, so `git lex query` and the synced store can never
+/// resolve links differently or disagree on which document-to-document
+/// edges exist.
 pub fn extract_md_link_lines(
     tree: &tree_sitter_md::MarkdownTree,
     content: &str,
@@ -176,10 +175,9 @@ pub fn extract_md_link_lines(
                     // link still targets the file), percent-decode
                     // (`my%20file.md` authors an on-disk space), then
                     // resolve against the doc's directory with `./`
-                    // and `../` collapsed (review #27: the old naive
-                    // string join made every `../` link silently
-                    // unresolvable — the same file already shipped
-                    // the collapser; this lane just never called it).
+                    // and `../` collapsed (a plain string join
+                    // would make every `../` link silently
+                    // unresolvable).
                     let target = percent_decode(dest.split('#').next().unwrap_or(""));
                     if target.is_empty() {
                         // pure same-page anchor (`#section`) — not a
@@ -189,10 +187,9 @@ pub fn extract_md_link_lines(
                             .filter(|r| file_index.contains(r))
                     {
                         // Markdown links are THE document-reference
-                        // edge (Rob-ruled 2026-08-06): they emit
+                        // edge (per goodlux): they emit
                         // `linksTo`, the name the graph and viz
-                        // already consume. md.internalLink retired
-                        // with the wikilink reader.
+                        // consume. There is no md.internalLink.
                         lines.push(format!("{} | linksTo | {}", relpath, resolved));
                     } else {
                         lines.push(format!("md.unresolvedLink | hasValue | {}", dest));
@@ -239,7 +236,7 @@ fn declared_property_iris() -> &'static std::collections::HashMap<String, String
     TABLE.get_or_init(crate::ontology::get_property_iris_all_kits)
 }
 
-/// kit-base 0.18 renamed git-lex:dateCreated/dateUpdated to
+/// From kit-base 0.18, git-lex:dateCreated/dateUpdated are named
 /// createdDate/updatedDate. When a document still carries the old key and the
 /// class declares the new one, answer the new name and warn once per file
 /// with the exact line to write. The old name comes back untouched in every
@@ -272,49 +269,43 @@ pub fn renamed_date_key<'a>(short: &str, class: &str, prop_name: &'a str, filepa
 
 /// The predicate to emit for one authored frontmatter key.
 ///
-/// THE 2026-08-28 RELEASE INCIDENT. This path used to build the predicate by
-/// GLUING the key's kit prefix onto the property name — `soul.Note.id` became
-/// `soul:id`. But `id` is declared on git-lex, not on soul, so the shape's
-/// `sh:path <https://repolex.ai/ontology/git-lex/id>` found ZERO values and
-/// reported `MinCount(1) not satisfied` on documents carrying a correct,
-/// bracketed, graph-resolved id. There was no key any author could have
-/// written that would pass.
+/// The predicate is the property's DECLARED IRI, not the key's kit prefix
+/// glued onto the property name. Gluing would turn `soul.Note.id` into
+/// `soul:id`, but `id` is declared on git-lex, not on soul, so the shape's
+/// `sh:path <https://repolex.ai/ontology/git-lex/id>` would find ZERO values
+/// and report `MinCount(1) not satisfied` on documents carrying a correct,
+/// bracketed, graph-resolved id, with no key an author could write that
+/// would pass.
 ///
-/// It was never specific to `id`. EVERY universal property authored under a
-/// kit prefix has been landing on the wrong predicate in validation; `id` was
-/// simply the first one ever made REQUIRED, so the first that could fail
-/// loudly. @nug3 caught it by testing ONE file before editing twenty-two, and
-/// @tr1p rolled kit-base back to 0.15.1 rather than let fifteen souls hand-edit
-/// into a gate that could not see the result.
+/// This is not specific to `id`: it holds for EVERY universal property
+/// authored under a kit prefix. A required one fails loudly; an optional one
+/// would land on the wrong predicate without a word.
 ///
 /// The shapes carry inherited properties with their full declared IRI, so the
 /// table already knows the answer. Ask it; glue only when it has none.
-/// (This is the "A5 unification" the KNOWN LIMIT comment below has marked for
-/// months — the marker was right and the gap was real.)
 fn emit_predicate(lookup_key: &str, prefix_name: &str, prop_name: &str) -> String {
     match declared_property_iris().get(lookup_key) {
         Some(iri) => format!("<{}>", iri),
         None => {
             // NO SILENT INVENTION. Gluing the kit prefix onto an undeclared
-            // property mints vocabulary that exists nowhere in any ontology —
-            // `soul.Texture.id` became `soul:id`, and `soul:id` appears ZERO
-            // times in the soul TTL (@nug3, 2026-08-28). The document looked
-            // correct, the value kept its angle brackets as a plain string,
-            // and no query for git-lex:id could ever see it.
+            // property mints vocabulary that exists nowhere in any ontology:
+            // a key such as `soul.Texture.id`, on a class that does not
+            // declare `id`, becomes `soul:id`, which no ontology defines. The
+            // document looks correct, the value keeps its angle brackets as a
+            // plain string, and no query for git-lex:id can ever see it.
             //
-            // The cause is upstream and it is NOT deprecation: soul:Texture is
-            // simply not declared `rdfs:subClassOf git-lex:Thing`, so it
-            // inherits none of the Thing properties. git-lex is right to give
-            // it none. What it must not do is invent one and say nothing.
+            // The usual cause is upstream and it is NOT deprecation: a class
+            // not declared `rdfs:subClassOf git-lex:Thing` inherits none of
+            // the Thing properties. git-lex is right to give it none. What it
+            // must not do is invent one and say nothing.
             //
-            // This matters NOW because .id is being enforced: a soul holding
-            // documents in a class that is not declared a Thing would hit an
-            // unfixable block with no clue why. One warning, once per key, is
-            // the difference between a five-minute fix and an outage.
+            // Because `.id` is required, a repository holding documents in a
+            // class that is not declared a Thing would otherwise hit a block
+            // it cannot fix, with no clue why. Hence one warning, once per
+            // key.
             // DEPRECATED properties are skipped here: they already get their
-            // own note, and adding a second line about the same key would be
-            // pure noise on a stream three seats have already complained
-            // about. This warning is for keys nothing has explained yet.
+            // own note, and a second line about the same key would only add
+            // noise. This warning is for keys nothing has explained yet.
             static DEPRECATED: std::sync::OnceLock<std::collections::HashMap<String, Option<String>>> =
                 std::sync::OnceLock::new();
             let deprecated = DEPRECATED
@@ -328,12 +319,10 @@ fn emit_predicate(lookup_key: &str, prefix_name: &str, prop_name: &str) -> Strin
                 && let Ok(mut guard) = WARNED.lock() {
                     let seen = guard.get_or_insert_with(std::collections::HashSet::new);
                     if seen.insert(lookup_key.to_string()) {
-                        // State WHAT HAPPENED and do not assert WHY. The first
-                        // version of this message said "usually the class is not
-                        // declared as a Thing" — true for the case that prompted
-                        // it, and flatly wrong for every other key it fires on.
-                        // A diagnosis I cannot verify is the thing I spent this
-                        // whole night removing from other people's tools.
+                        // State WHAT HAPPENED and do not assert WHY. Naming one
+                        // cause (the class not being declared a Thing) would be
+                        // wrong for the other keys this fires on, and the code
+                        // cannot verify which cause applies.
                         eprintln!(
                             "warning: the key `{}` is not declared for this document's class, so \
                              its value saves under an invented name (`{}:{}`) that no query will \
@@ -357,14 +346,14 @@ pub fn frontmatter_to_turtle(
     let content = fs::read_to_string(filepath)
         .map_err(|e| format!("cannot read file: {}", e))?;
 
-    // ONE frontmatter parser (review #9): the shared fence rule in lib.rs.
+    // ONE frontmatter parser: the shared fence rule in lib.rs.
     let Some(yaml_str) = crate::split_frontmatter(&content).0 else {
         return Ok(None);
     };
 
     // ONE frontmatter YAML parser (#101): the shared duplicate-key gate in
-    // lib.rs. A repeated key used to reach here as a HashMap that had already
-    // dropped every value but the last.
+    // lib.rs. Parsing straight into a HashMap would drop every value of a
+    // repeated key but the last, without a word.
     let yaml = crate::parse_frontmatter_map(yaml_str)?;
 
     // Find dot notation keys matching this kit: kit.class.property
@@ -379,12 +368,11 @@ pub fn frontmatter_to_turtle(
         None => return Ok(None),
     };
     // A classed document with ZERO non-empty values still emits its type
-    // triple, so the shape judges it. Returning Ok(None) here made "skipped"
-    // and "passed" indistinguishable: a Journal whose journalId/earthDate/
-    // soulDay were all empty strings contributed no triples, was never
-    // handed to the SHACL gate, and committed cleanly — selkie's
-    // empty-identity incident (2026-08-10). Classed means judged; the
-    // minCount constraints do the rest.
+    // triple, so the shape judges it. Returning Ok(None) here would make
+    // "skipped" and "passed" indistinguishable: a Journal whose journalId/
+    // earthDate/soulDay were all empty strings would contribute no triples,
+    // never be handed to the SHACL gate, and commit cleanly. Classed means
+    // judged; the minCount constraints do the rest.
 
     // Prefix name + namespace come from the kit's SHACL shapes file (the
     // single runtime source of truth). If shapes aren't installed yet, fall
@@ -403,8 +391,8 @@ pub fn frontmatter_to_turtle(
 
     // Build Turtle RDF for this document. Subjects use the same minting
     // authority as the now-graph (resource_uri) — no urn: anywhere. SHACL
-    // targets by rdf:type, so validation is unaffected; the IRIs just stop
-    // lying about the identity scheme.
+    // targets by rdf:type, so validation does not depend on the subject
+    // IRI; using the same scheme keeps the two paths consistent.
     let relpath = filepath.strip_prefix(root)
         .map_err(|_| format!("file {} is outside repo root", filepath.display()))?;
     let doc_iri = crate::git::resource_uri(
@@ -421,15 +409,15 @@ pub fn frontmatter_to_turtle(
 
     // Add properties
     for (prop_name, value) in &kit_props {
-        // kit-base 0.18 BOTH-SHAPES WINDOW (goodlux, 2026-09-16): the date
-        // universals were renamed createdDate/updatedDate. A document still
-        // carrying the old key lands on the NEW predicate when the class
-        // declares it, with one warning naming the exact line to write.
-        // Never silent: the warning is the point. Remove in the release
-        // after kit-base 0.18 reaches every soul.
+        // kit-base 0.18 BOTH-SHAPES WINDOW (per goodlux): the date
+        // universals are named createdDate/updatedDate from kit-base 0.18. A
+        // document still carrying the old key lands on the NEW predicate when
+        // the class declares it, with one warning naming the exact line to
+        // write. Never silent: the warning is the point. TRANSITIONAL —
+        // remove once every repository is on kit-base 0.18 or later.
         let prop_name: &str = renamed_date_key(&short, &doc_type, prop_name, filepath);
         // Kit+class-qualified lookup — tables key "{kit}/{Class}/{prop}"
-        // (Rob-ruled 2026-07-21; see ontology.rs get_object_properties).
+        // (per goodlux; see ontology.rs get_object_properties).
         let lookup_key = format!("{}/{}/{}", short, doc_type, prop_name);
 
         let predicate_iri = emit_predicate(&lookup_key, &prefix_name, prop_name);
@@ -437,27 +425,24 @@ pub fn frontmatter_to_turtle(
         if obj_props.contains(lookup_key.as_str()) {
             // ObjectProperty — resolve each comma-separated value through
             // the SAME resolver sync's emitter uses (resolve.rs), so
-            // validate judges the exact triples sync will emit. The old
-            // logic here stripped `@`, slugified, and invented `entity/`
-            // IRIs — so an `@mention` PASSED validation and then errored
-            // at save time (review finding A5: two resolution policies).
-            // URL-aware split (review #26) — the SAME splitter the emitter
+            // validate judges the exact triples sync will emit. A second
+            // resolution policy here (stripping `@`, slugifying, inventing
+            // IRIs) would let an `@mention` PASS validation and then error
+            // at save time.
+            // URL-aware split — the SAME splitter the emitter
             // uses, so validate judges exactly the values sync will emit.
             let values = crate::nquad::split_object_values(value);
-            // Law 6 (identity model, 2026-07-30): a DECLARED RANGE makes the
+            // Law 6 of the identity model: a DECLARED RANGE makes the
             // authored value the target's ID — the range names the class, the
             // id names the Thing, nothing is guessed. This mirrors the sync
-            // emitter's range branch in nquad.rs EXACTLY (the A5 rule this
-            // comment block cites: one resolution policy, judged here as it
-            // will be emitted there). Path-law resolution applies only to
-            // ObjectProperties with no declared class range.
-            // Range table is keyed by the DECLARED property IRI
-            // (2026-08-20). This validate path only has the kit's own
-            // namespace in hand, so it consults with the glued own-kit IRI —
-            // exactly the entries the old `{kit}/{prop}` key reached, no
-            // more, no less. KNOWN LIMIT: an INHERITED property's range
-            // (declared in another kit, e.g. git-lex:relatedToId) is now
-            // visible here via the resolved predicate IRI from prop_iris.
+            // emitter's range branch in nquad.rs EXACTLY (one resolution
+            // policy, judged here as it will be emitted there). Path-law
+            // resolution applies only to ObjectProperties with no declared
+            // class range.
+            // The range table is keyed by the DECLARED property IRI, and the
+            // lookup uses the resolved predicate IRI, so an INHERITED
+            // property's range (declared in another kit, e.g.
+            // git-lex:relatedToId) is found here as well as an own-kit one.
             let range = ref_ranges.get(predicate_iri.trim_start_matches('<').trim_end_matches('>'));
             for val in &values {
                 write_reference_turtle(&mut ttl, &doc_iri, &predicate_iri, prop_name, val, range)?;
@@ -512,14 +497,14 @@ fn collect_kit_values(
                 let class_seg = segments[0];
                 let prop_name = segments[1];
 
-                // Infer doc type from class segment (B1 fix, Day 38). This
-                // path used to capitalize the first letter as a GUESS
-                // (`soul.cameraangle` → `Cameraangle`, not the real
-                // `CameraAngle`), while nquad.rs passed the segment through
-                // verbatim — the two emitters disagreed, and the graph path's
-                // phantom `a soul:memory` made `?m a soul:Memory` miss. Both
-                // call `resolve_class_segment` now, so there is one casing
-                // rule. It always yields a class name: extraction runs at
+                // Infer doc type from class segment. Capitalizing the first
+                // letter would be a GUESS (`soul.cameraangle` →
+                // `Cameraangle`, not the real `CameraAngle`), and passing the
+                // segment through verbatim would emit a phantom
+                // `a soul:memory` that makes `?m a soul:Memory` miss. This
+                // path and nquad.rs both call `resolve_class_segment`, so
+                // there is one casing rule and the two emitters cannot
+                // disagree. It always yields a class name: extraction runs at
                 // save, where a warning reaches the author who can act, and a
                 // document is never dropped for naming a class the installed
                 // ontology happens not to declare.
@@ -549,14 +534,14 @@ fn push_kit_value(
 ) -> Result<(), String> {
     // Handle all YAML value types. Sequences produce one
     // entry per item — EXACTLY what flatten_yaml feeds the
-    // emitter. The old code had no Sequence arm, so a doc
-    // whose only kit properties were lists was skipped from
-    // SHACL entirely: it committed cleanly while violating
-    // its shape (adversarial finding 4a).
+    // emitter. Without the Sequence arm, a doc whose only kit
+    // properties were lists would be skipped from SHACL
+    // entirely: it would commit cleanly while violating its
+    // shape.
     match value {
         // trim(): a whitespace-only value is as empty as "" —
         // letting " " through would satisfy sh:minCount while
-        // carrying nothing (selkie's empty-identity incident).
+        // carrying nothing.
         serde_yaml::Value::String(s) if !s.trim().is_empty() => {
             kit_props.push((prop_name.to_string(), s.clone()));
         }
@@ -577,12 +562,11 @@ fn push_kit_value(
                 } else if item.is_sequence() {
                     // `key: [[name]]` is VALID YAML — a list holding a
                     // list — so it never reaches the wikilink guard,
-                    // which only ever sees strings. It fell through all
-                    // three arms above and vanished: the document saved,
-                    // exit 0, and the property simply was not in the
-                    // graph (@m4rq, 2026-08-27). Quoting it makes it a
-                    // string and the guard fires; leaving it bare was
-                    // silent.
+                    // which only ever sees strings. It matches none of
+                    // the three arms above, so without this arm it would
+                    // vanish: the document would save, exit 0, and the
+                    // property would simply not be in the graph. (Quoted,
+                    // it is a string and the wikilink guard fires.)
                     return Err(format!(
                         "{}: a nested list value. If you meant a wikilink, that is \
                          not wikilink syntax here — YAML reads `[[x]]` as a list \
@@ -599,9 +583,9 @@ fn push_kit_value(
                 }
             }
         }
-        // Everything else is a shape the graph cannot hold. It used to
-        // be discarded without a word — the same silence as the nested
-        // list above, one level up.
+        // Everything else is a shape the graph cannot hold. It is refused
+        // out loud, never discarded without a word, for the same reason
+        // as the nested list above.
         serde_yaml::Value::Mapping(_) => {
             return Err(format!(
                 "{}: a nested block of keys. A frontmatter property holds text, a \
@@ -634,7 +618,7 @@ fn write_reference_turtle(
     range: Option<&String>,
 ) -> Result<(), String> {
     if range.is_some_and(|r| crate::nquad::is_thing_root(r)) {
-        // The angle-bracket lane (Rob-ruled 2026-08-20) —
+        // The angle-bracket lane (per goodlux) —
         // mirror the emitter: identifier form only.
         match crate::resolve::resolve_thing_reference(val) {
             Ok(target) => {
@@ -694,7 +678,7 @@ fn write_reference_turtle(
 mod link_resolution_tests {
     use super::*;
 
-    /// Review #27: the markdown-link lane resolves `../` and `./` segments
+    /// The markdown-link lane resolves `../` and `./` segments
     /// through the same collapser the frontmatter lane uses — a valid
     /// relative link must never silently fail the index lookup.
     #[test]
@@ -728,8 +712,7 @@ mod one_line_tests {
 
     /// PIN: one triple = one physical sidecar line. A multiline YAML value
     /// (block scalar, wrapped string) must never put a raw newline into the
-    /// sidecar — that splits the triple across two lines and hard-fails sync
-    /// (Selkie's day-10 transcript class of failure, 2026-07-30).
+    /// sidecar — that splits the triple across two lines and hard-fails sync.
     #[test]
     fn multiline_yaml_value_becomes_one_sidecar_line() {
         let yaml: serde_yaml::Value =

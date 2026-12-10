@@ -11,7 +11,7 @@
 //!
 //! `<squad>` and `<username>` are the two names in the repository's
 //! `.lex/repo.yml`, and the only way a store is named here: the shape every
-//! daemon of the stack shares (goodlux, 2026-11-20). The first-commit hash is
+//! daemon of the stack shares (per goodlux). The first-commit hash is
 //! never in an address or an answer. A query for a store whose sync is in
 //! flight waits for it.
 //!
@@ -198,7 +198,7 @@ async fn stored_list(State(d): State<Arc<Daemon>>, AxPath((squad, username)): Ax
 
 /// `POST /git-lex/<squad>/<username>/query` with
 /// `{"id": "<soul/Query/soul-kit-recent>", "params": {...}}`: one stored query with its
-/// parameters put in, for any service to run (goodlux, 2026-11-27). The id
+/// parameters put in, for any service to run (per goodlux). The id
 /// goes in the body because `<` cannot go in an address. gitlexd hands the
 /// query out; it does not run it.
 async fn stored_one(
@@ -676,12 +676,12 @@ fn is_local_origin(origin: &str) -> bool {
 ///
 /// - A request must be addressed to gitlexd itself (see `is_local_host`).
 /// - A request with no `Origin` (curl, `git lex query`, another program such
-///   as git-lex-ui's server) passes as before.
+///   as git-lex-ui's server) passes.
 /// - A web page served from localhost on any port may read the answers: the
 ///   reply carries `Access-Control-Allow-Origin` for it, and the browser's
 ///   preflight (`OPTIONS`) is answered here. This is what lets one shared UI
 ///   layer (git-lex-ui, Pan's and Ravel's views) query gitlexd straight from
-///   the browser (goodlux, 2026-10-03).
+///   the browser (per goodlux).
 /// - Any other website is refused outright, before any route runs, so a page
 ///   on the internet cannot even trigger a sync through the user's browser.
 async fn local_only(req: Request, next: Next) -> Response {
@@ -738,7 +738,7 @@ async fn local_only(req: Request, next: Next) -> Response {
 /// Serve on a port already bound by the caller. The bind happens in the
 /// binary before any store is opened, because the port is the machine-wide
 /// lock: only one process can listen on it, so binding first is what keeps
-/// two gitlexd from ever holding stores at once (goodlux, 2026-09-22).
+/// two gitlexd from ever holding stores at once (per goodlux).
 pub async fn serve(d: Arc<Daemon>, listener: std::net::TcpListener) -> Result<(), String> {
     listener
         .set_nonblocking(true)

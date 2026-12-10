@@ -158,7 +158,7 @@ pub fn sync_all(root: &Path) {
     }
 }
 
-/// The ONE substrate-setup pass (review #11): resolve the agent name and
+/// The ONE substrate-setup pass: resolve the agent name and
 /// run every active substrate's identity/hook injection — the pass that
 /// registers hooks and writes the identity env block into settings.json,
 /// i.e. the thing that makes hooks FIRE. The gate used to be triplicated

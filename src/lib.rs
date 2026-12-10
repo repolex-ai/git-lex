@@ -74,8 +74,8 @@ pub type Outcome<T = ()> = Result<T, Failure>;
 ///
 /// Memoized per working directory (#90). This shells out to `git rev-parse`,
 /// which is a PROCESS SPAWN — cheap once, ruinous in a loop, and the validate
-/// path calls it several times for every file in the repo. On an 1,800-document
-/// repo that was roughly nine thousand spawns per save.
+/// path calls it several times for every file in the repo. Unmemoized, a
+/// repo of a couple of thousand documents costs thousands of spawns per save.
 ///
 /// Keyed on the current directory rather than cached outright because
 /// `git lex init` changes directory once, and a repo root cached before
@@ -149,7 +149,7 @@ fn git_root_uncached() -> Option<PathBuf> {
 
 /// Path to the oxigraph store directory: `{repo_root}/.lex/_ignore/oxigraph/`.
 /// The store is derived data (rebuildable from .spo sidecars) and never
-/// version-controlled; under the pocket law (Rob, 2026-08-05 — in any tool's
+/// version-controlled; under the pocket law (per goodlux — in any tool's
 /// dotdir, `_ignore/` is machine-local, everything else is committed) it
 /// lives in the worktree pocket, same shape as `.ravel/_ignore/` and
 /// `.pan/_ignore/`.
@@ -171,17 +171,17 @@ pub fn store_path_at(root: &std::path::Path) -> PathBuf {
     crate::layout::store_dir(root)
 }
 
-/// Pre-pocket store dir (`.git/lex/oxigraph`). TRANSITIONAL: exists only as
-/// the migration source and the read-side fallback for repos that haven't
-/// run a write command since the pocket law landed — dies in ship-prep once
-/// the fleet is on the pocket layout.
+/// Legacy store dir (`.git/lex/oxigraph`). TRANSITIONAL: exists only as
+/// the migration source and the read-side fallback for a repo whose store
+/// has not yet been moved into the pocket by a write command. Can be
+/// removed once every repo is on the pocket layout.
 pub fn legacy_store_path_at(root: &std::path::Path) -> PathBuf {
     root.join(".git").join("lex").join("oxigraph")
 }
 
 /// [`open_store_read_only`] for an explicit repo root.
 pub fn open_store_read_only_at(root: &std::path::Path) -> Option<Store> {
-    // Exists-but-unopenable is NOT "no store" (review #53): consumers map
+    // Exists-but-unopenable is NOT "no store": consumers map
     // None to "run `git lex sync` first", which is wrong advice for a
     // corrupt/locked store — so the open error is named before the two
     // cases collapse into one return type.
@@ -204,10 +204,9 @@ pub fn open_store_read_only_at(root: &std::path::Path) -> Option<Store> {
     if path.exists() {
         return open_loud(&path);
     }
-    // Both-shapes read window: a repo whose store predates the pocket law
-    // still has it at the legacy path until its next sync/kit-update
-    // migrates it. Read it where it is. TRANSITIONAL — dies with
-    // `legacy_store_path_at`.
+    // Both-shapes read window: a repo may have its store at the legacy
+    // path until its next sync/kit-update migrates it. Read it where it
+    // is. TRANSITIONAL — goes when `legacy_store_path_at` goes.
     let legacy = legacy_store_path_at(root);
     if legacy.exists() {
         return open_loud(&legacy);
@@ -229,8 +228,8 @@ pub fn require_git_root() -> Outcome<std::path::PathBuf> {
 /// Is this repository set up for git-lex? The one fact that says so is
 /// `.lex/repo.yml`, which only `git lex init` writes. Absence is not a
 /// thing to heal: `git lex nuke` deletes `.lex/` on purpose, and a command
-/// that created a store or a repo.yml on its own brought four nuked
-/// repositories back (git-lex#47, w3bl0rd, 2026-09-24).
+/// that created a store or a repo.yml on its own would bring a nuked
+/// repository back (#47).
 pub fn lex_repo_check(root: &std::path::Path) -> Result<(), String> {
     let yml = crate::layout::repo_yml(root);
     if yml.is_file() {
@@ -268,10 +267,10 @@ pub fn open_or_create_store() -> Outcome<Store> {
     })
 }
 
-/// Move a pre-pocket store (`.git/lex/oxigraph`) into `.lex/_ignore/oxigraph`
-/// (pocket law, Rob 2026-08-05). No-op when there is nothing legacy to move.
+/// Move a legacy store (`.git/lex/oxigraph`) into `.lex/_ignore/oxigraph`
+/// (the pocket law). No-op when there is nothing legacy to move.
 /// Refuses an ambiguous dual layout rather than guessing which store is
-/// current. TRANSITIONAL — dies in ship-prep with `legacy_store_path_at`.
+/// current. TRANSITIONAL — goes when `legacy_store_path_at` goes.
 pub fn migrate_legacy_store(root: &std::path::Path) -> Result<(), String> {
     let legacy = crate::legacy_store_path_at(root);
     let pocket = crate::store_path_at(root);
@@ -288,8 +287,7 @@ pub fn migrate_legacy_store(root: &std::path::Path) -> Result<(), String> {
         ));
     }
     // Ignore entry FIRST: the pocket must never exist on disk without its
-    // gitignore line, or the store is committable until the next kit-update
-    // (the inverted-82fe1d7 hazard, pointed at ourselves).
+    // gitignore line, or the store is committable until the next kit-update.
     crate::kit::ensure_engine_gitignore(root);
     if let Some(parent) = pocket.parent() {
         fs::create_dir_all(parent)
@@ -302,7 +300,7 @@ pub fn migrate_legacy_store(root: &std::path::Path) -> Result<(), String> {
         legacy.display(),
         pocket.display()
     );
-    // The legacy shell (.git/lex/) only ever held the store; drop it if empty.
+    // The legacy shell (.git/lex/) holds only the store; drop it if empty.
     if let Some(shell) = legacy.parent() {
         let _ = fs::remove_dir(shell);
     }
@@ -315,8 +313,8 @@ pub fn get_kit() -> Option<String> {
 }
 
 /// Evaluate a SPARQL query on a store via the current oxigraph API
-/// (`SparqlEvaluator`) — the deprecated `Query::parse` + `Store::query`
-/// pair lived at nine call sites; this is the one replacement.
+/// (`SparqlEvaluator`). New code calls this in place of the deprecated
+/// `Query::parse` + `Store::query` pair.
 pub fn eval_query<'a>(
     store: &'a Store,
     q: &str,
@@ -333,7 +331,7 @@ pub fn eval_query<'a>(
 /// graphs — the exploration semantics `git lex query` and the viz use
 /// deliberately (those surfaces browse the whole store; the W3C protocol
 /// endpoint keeps standard dataset semantics). ONE parse/execute for both
-/// union surfaces (review #8); the error keeps its parse-vs-eval identity
+/// union surfaces; the error keeps its parse-vs-eval identity
 /// so callers can report a 400-class and 500-class failure differently.
 pub fn eval_query_union<'a>(
     store: &'a Store,
@@ -343,9 +341,9 @@ pub fn eval_query_union<'a>(
 }
 
 /// [`eval_query_union`] anchored to an explicit repo root. The root is not
-/// used by the evaluation itself any more: the in-process `SERVICE pan:`
-/// handler it once attached is gone (cross-store questions are syrinxd's,
-/// goodlux 2026-09-22). Kept so callers that know their root keep saying so.
+/// used by the evaluation itself: no in-process `SERVICE` handler is
+/// attached (cross-store questions are syrinxd's, per goodlux). The
+/// parameter stays so callers that know their root keep saying so.
 pub fn eval_query_union_at<'a>(
     root: Option<&std::path::Path>,
     store: &'a Store,
@@ -382,7 +380,7 @@ pub fn described_graphs(store: &Store, class: &str) -> Vec<oxigraph::model::Name
 }
 
 /// May this caller read this store? Asked by gitlexd before it runs an
-/// outside query (tessera does the checking; goodlux, 2026-11-19).
+/// outside query (tessera does the checking).
 ///
 /// - The store's own agent always may. It is known by its first commit,
 ///   which no change of address moves.
@@ -390,7 +388,7 @@ pub fn described_graphs(store: &Store, class: &str) -> Vec<oxigraph::model::Name
 ///   visibility written on its current graph in the unnamed graph, and
 ///   whoever it is shared with. No visibility means private. The person the
 ///   machine belongs to may read every store.
-/// - A store written before graphs were described says nothing, so it is
+/// - A store that does not describe its graphs says nothing, so it is
 ///   private: its own agent and the machine's owner.
 pub fn may_read_store(
     caller: Option<&tessera::Caller>,
@@ -460,8 +458,8 @@ fn ontology_index(root: &std::path::Path) -> Result<std::sync::Arc<calamus::Inde
     Ok(index)
 }
 
-/// An address in the query written the way it was before stores had a squad
-/// and a name: straight under the platform root, in git-lex's own names or
+/// An address in the query written without a squad and a store name:
+/// straight under the platform root, in git-lex's own names or
 /// an installed kit's. In a store that has a root of its own such an address
 /// matches nothing, and saying so beats an empty answer.
 fn old_address_in(root: &std::path::Path, base: &str, printed: &str) -> Option<String> {
@@ -493,10 +491,10 @@ pub const SUBTEXTURE_NS: &str = "https://repolex.ai/ontology/subtexture/";
 ///    holding an ontology, the query is left as written.
 /// 3. A pattern with no GRAPH sees the unnamed graph, where the store
 ///    describes its graphs, plus every graph described as a current graph
-///    (goodlux, 2026-11-19). History, the git layer and the ontology are
-///    read by naming their graph. A store written before graphs were
-///    described has no such description, and there the pattern sees every
-///    graph, as it did.
+///    (per goodlux). History, the git layer and the ontology are
+///    read by naming their graph. A store that does not describe its
+///    graphs has no such description, and there the pattern sees every
+///    graph.
 /// 4. No SERVICE call leaves the machine (see `service_hint`).
 pub fn public_query<'a>(
     root: Option<&std::path::Path>,
@@ -545,9 +543,9 @@ pub fn public_query<'a>(
 
 // ─── repo.yml — the ONE reader ─────────────────────────────────
 
-/// The parsed `.lex/repo.yml`. SEVEN hand-rolled line scanners of this one
-/// file (each with different whitespace/quoting/list rules — an observed
-/// drift source) collapsed into this struct. Read side only: writers still
+/// The parsed `.lex/repo.yml`. This struct is the one reader: separate
+/// hand-rolled line scanners of the file would each have their own
+/// whitespace/quoting/list rules and drift apart. Read side only: writers
 /// edit the file textually to preserve comments and ordering.
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 pub struct RepoYml {
@@ -559,9 +557,9 @@ pub struct RepoYml {
     pub agent_name: Option<String>,
     #[serde(default)]
     pub agent_email: Option<String>,
-    /// LEGACY key (pre-2026-08-01): the genesis sha under its old name.
+    /// LEGACY key: the genesis sha under another name.
     /// Read for self-migration only — `genesis_sha` is the canonical key
-    /// (Rob-ruled 2026-08-01, matching identity.yml's key and the git2
+    /// (per goodlux, matching identity.yml's key and the git2
     /// ontology's genesisSha property). Sync rewrites the line in place.
     #[serde(default)]
     pub first_commit: Option<String>,
@@ -573,12 +571,11 @@ pub struct RepoYml {
     #[serde(default)]
     pub genesis_sha: Option<String>,
     /// DEV-ONLY stopgap: a date; history walking starts at the first
-    /// commit after it. Exists for the ~10 pre-v1 squad repos whose early
-    /// development churn predates the data rules. Normal repos never set
-    /// this.
+    /// commit after it. Exists for the few repos whose earliest commits
+    /// do not follow the data rules. Normal repos never set this.
     #[serde(default)]
     pub dev_history_horizon: Option<String>,
-    /// Which store this is (goodlux, 2026-11-19): the squad it belongs to,
+    /// Which store this is: the squad it belongs to,
     /// its one-word name, and `private`, `shared` or `public`. In a soul repo the
     /// username is the one SOUL.md declares, kept in step at kit-update.
     #[serde(default)]
@@ -611,8 +608,8 @@ impl RepoYml {
     ///
     /// Memoized on the file's fingerprint (size + mtime), the same way the
     /// shapes reader is: the emitters ask "which kits are installed?" once
-    /// per sidecar line, and parsing this YAML on every ask was 40% of a
-    /// full extraction walk (13,000 documents, 2026-09-18). A rewrite —
+    /// per sidecar line, and parsing this YAML on every ask is a large
+    /// share of a full extraction walk on a big repository. A rewrite —
     /// kit-add, kit-update, init — changes the fingerprint, so the next
     /// read parses again; a plain cache would hand kit-update the list it
     /// had just changed. The cost of the check is one stat.
@@ -694,11 +691,11 @@ impl RepoYml {
 // ─── Frontmatter framing (ONE authority) ───────────────────────
 
 /// Split a document into `(frontmatter, body)` — THE frontmatter-delimiter
-/// parser. Five hand-rolled scanners with divergent CRLF and closing-fence
-/// rules used to live across the crate (review #9 — the same disease the
-/// repo.yml SEVEN-scanner consolidation cured): a CRLF file's frontmatter
-/// parsed in extraction but read as body in the viz `/api/file` endpoint
-/// and in harness skill/subagent sync, silently dropping its keys.
+/// parser. Every caller frames through this one function: separate scanners
+/// with their own CRLF and closing-fence rules diverge, so that a CRLF
+/// file's frontmatter parses in extraction but reads as body in the viz
+/// `/api/file` endpoint and in harness skill/subagent sync, silently
+/// dropping its keys.
 ///
 /// Rules, written down once:
 /// - The opener is `---` as the FIRST line (`---\n` or `---\r\n`).
@@ -733,16 +730,15 @@ pub fn split_frontmatter(content: &str) -> (Option<&str>, &str) {
 /// YAML parser, and the gate that stops a repeated key from eating data.
 ///
 /// `serde_yaml` behaves differently depending on the target type, and the
-/// difference is the whole bug (#101). Deserializing into `HashMap` — what
-/// every call site used to do — accepts a repeated key and keeps only the
-/// LAST value, silently. `lUX/Copia/Outfit/the-cold-errand.md` wrote eight
-/// items that way and kept one; 28 documents and 60 facts went the same way
-/// across the fleet, with exit 0 and a clean save every time. Deserializing
+/// difference matters (#101). Deserializing into `HashMap` accepts a
+/// repeated key and keeps only the LAST value, silently: a document that
+/// writes one key eight times keeps one value, with exit 0 and a clean
+/// save. Deserializing
 /// into `Mapping` makes serde_yaml itself reject the duplicate, at any
-/// nesting depth. So the fix is the target type, and this function is where
-/// it is written down once.
+/// nesting depth. So the target type is the gate, and this function is
+/// where it is written down once.
 ///
-/// The error text is the other half of the job (Rob, 2026-08-11: the
+/// The error text is the other half of the job (per goodlux: the
 /// teaching matters more than the rejection). Repeating a key is a
 /// reasonable-looking thing to write and nothing anywhere shows the author
 /// that YAML already has a way to say "more than one" — so the message shows
@@ -827,12 +823,12 @@ fn repeated_top_level_keys(yaml_str: &str) -> Vec<String> {
 /// `__ClassName.md` reference template.
 ///
 /// The rejection in [`parse_frontmatter_map`] catches the mistake; this is
-/// the half that stops it being made (Rob, 2026-08-11: "more important than
-/// the rejection is the clear instructions about the right way to do
-/// multivalues"). Nothing in git-lex showed an author that YAML already has
-/// a way to say "more than one", and repeating a key looks entirely
-/// reasonable — so the syntax has to be visible on the surface people copy
-/// from, the same argument #100 made about type words.
+/// the half that stops it being made (per goodlux: clear instructions for
+/// writing several values matter more than the rejection). Repeating a key
+/// looks entirely reasonable, and an author has to be shown that YAML
+/// already has a way to say "more than one" — so the syntax has to be
+/// visible on the surface people copy from, the same reason as for type
+/// words (#100).
 ///
 /// The property name is deliberately a placeholder. Which fields accept more
 /// than one value is a cardinality question the kit ontologies mostly do not
@@ -840,13 +836,11 @@ fn repeated_top_level_keys(yaml_str: &str) -> Vec<String> {
 /// stand behind — writing `someProperty` teaches the SYNTAX, which is what
 /// the author is missing.
 pub fn multivalue_teaching_block(short: &str, class_name: &str) -> String {
-    // INSTRUCTIONS, not rationale (Rob, 2026-08-24: "it should just be giving
-    // instructions of how to use repeating values, not a narrative about
-    // git-lex guessing"). The previous wording spent its first two lines
-    // explaining why the tool behaves as it does — "YAML has no rule for it,
-    // so git-lex will not guess" — before showing the shape. A reader here
-    // wants to know what to type. Show the shape first; the consequence of
-    // getting it wrong is one clause at the end, not the opening argument.
+    // INSTRUCTIONS, not rationale (per goodlux): the text says how to write
+    // several values and does not explain why the tool behaves as it does.
+    // A reader here wants to know what to type. Show the shape first; the
+    // consequence of getting it wrong is one clause at the end, not the
+    // opening argument.
     format!(
         "# To give a key more than one value, list them:\n\
          #\n\
@@ -874,23 +868,22 @@ pub fn multivalue_teaching_line() -> &'static str {
 /// TTL declares one (e.g. frontmatter referencing a kit that isn't
 /// installed). Everywhere else the kit's own `@prefix` declaration is the
 /// authority — this function is the single place the convention is written
-/// down. The convention is the app-tier pattern (`ontology/<short>/`); the
-/// old `ontology/kit/` tier is ruled dead (2026-07-24 flip).
+/// down. The convention is the app-tier pattern (`ontology/<short>/`);
+/// there is no `ontology/kit/` tier.
 pub fn conventional_kit_namespace(short: &str) -> String {
     format!("https://repolex.ai/ontology/{}/", short)
 }
 
 /// The repo's a-box namespace base — DERIVED, never configured and never
-/// hardcoded (Rob-ruled 2026-07-28: "nothing should be hardcoded to soul").
+/// hardcoded (per goodlux: nothing is hardcoded to the soul kit).
 ///
 /// Derivation: `https://repolex.ai/<ns>` where `<ns>` is
-///   1. the domain kit's short name (`kit: soul` → `soul`) — so every
-///      soul-kit repo keeps its existing IRIs verbatim;
+///   1. the domain kit's short name (`kit: soul` → `soul`);
 ///   2. else the repo.yml `name:`, slugified — kit-less repos get their
 ///      own namespace instead of being wrongly stamped `soul`;
 ///   3. else `repo` — a last-resort constant so IRIs stay valid.
 /// The address every instance and graph in this repo's store sits under
-/// (goodlux, 2026-11-19): `https://repolex.ai/{squad}/{store}/` when
+/// (per goodlux): `https://repolex.ai/{squad}/{store}/` when
 /// `.lex/repo.yml` names both, where the store name is the username for a
 /// soul's store. A repo that names neither is a plain repo of markdown and
 /// keeps `https://repolex.ai/`. Ontology addresses never carry it.
@@ -937,9 +930,9 @@ fn slugify_ns(name: &str) -> String {
 /// namespace pattern — is what makes a namespace migration a one-line TTL
 /// edit: every consumer (emitters, shapes generation, query prefix
 /// injection) derives whatever the TTL declares, so the declaration can
-/// move without touching code. (The old scanners matched the literal
-/// `/kit/{short}/` substring and would have silently fallen back to the
-/// retired pattern the moment a TTL migrated.)
+/// move without touching code. (A scanner that matched a literal
+/// namespace substring would silently fall back to the wrong pattern the
+/// moment a TTL migrated.)
 ///
 /// Fallback rule: the first `@prefix` that isn't W3C boilerplate or the
 /// base `git-lex:`/`git2:` namespaces — for kits whose prefix name differs
@@ -952,7 +945,7 @@ pub fn extract_kit_prefix(content: &str, short: &str) -> Option<(String, String)
         // `PREFIX`/`prefix`, and tab or multi-space separators. A valid
         // declaration the scanner can't read silently becomes the
         // conventional-namespace fallback — wrong IRIs everywhere with
-        // no warning (adversarial finding, attack 3).
+        // no warning.
         let lower = t.to_ascii_lowercase();
         let keyword_len = if lower.starts_with("@prefix") {
             "@prefix".len()
@@ -999,12 +992,12 @@ pub fn extract_kit_prefix(content: &str, short: &str) -> Option<(String, String)
 /// run inside an initialized repo stamps that repo's entry with the current
 /// time, so a repo browser can list this machine's git-lex repos by recency
 /// without scanning the disk. `last_used` is null for a path carried over from
-/// the line-based registry that came before, which recorded `init` only and
-/// kept no time.
+/// the legacy line-based registry, which records `init` only and keeps no
+/// time.
 ///
 /// Liveness is NOT this file's job. An entry is never dropped because the repo
 /// was deleted or moved — a reader checks that `<path>/.lex` still exists and
-/// skips what doesn't (Rob's call, 2026-09-01). The file records use; the disk
+/// skips what doesn't (per goodlux). The file records use; the disk
 /// is the authority on what is still there.
 fn registry_path() -> Option<PathBuf> {
     // HOME on macOS/Linux, USERPROFILE on Windows
@@ -1014,9 +1007,9 @@ fn registry_path() -> Option<PathBuf> {
         .map(|h| PathBuf::from(h).join(".lex").join("repos.json"))
 }
 
-/// The registry that came before: `~/.lex/repos`, one absolute path per line,
-/// written at `init` and read by nothing. Its paths are folded into repos.json
-/// on the first write, and only then is it deleted.
+/// The legacy registry: `~/.lex/repos`, one absolute path per line. Nothing
+/// writes or reads it except this migration: its paths are folded into
+/// repos.json on the first write, and only then is it deleted.
 fn legacy_registry_path() -> Option<PathBuf> {
     std::env::var("HOME")
         .or_else(|_| std::env::var("USERPROFILE"))
@@ -1044,8 +1037,8 @@ fn entry_path(entry: &serde_json::Value) -> Option<&str> {
 }
 
 /// Two rows for one directory become one. A row written before a symlink
-/// existed keeps the path as it was typed then; once `~/repos` points at
-/// `/Volumes/f00/repos` (goodlux moved the repos on 2026-09-22), the same
+/// existed keeps the path as it was typed then; once `~/repos` is a symlink
+/// to `/Volumes/disk/repos`, the same
 /// repo is registered under both names. `key` resolves a path the way
 /// `registry_key` does; rows that resolve alike merge into one row at the
 /// resolved path, with the latest `last_used` and whichever `genesis` was
@@ -1097,9 +1090,9 @@ fn fold_same_directory(repos: &mut Vec<serde_json::Value>, key: impl Fn(&str) ->
 /// Every git-lex command in a repository writes here, so several run at
 /// once whenever several agents work. The whole read-modify-write holds an
 /// exclusive lock on `repos.json.lock`: without it, two writers each read
-/// the old list and the second rename dropped the first one's row (stress
-/// test, #51: 7 of 30 souls created at once lost their row), and both wrote
-/// the same temporary file.
+/// the old list and the second rename drops the first one's row (#51: repos
+/// created at the same moment lose their rows), and both write the same
+/// temporary file.
 fn registry_update(edit: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<(), String> {
     let reg = registry_path().ok_or_else(|| "no home directory".to_string())?;
     let dir = reg.parent().expect("registry path always has a parent");
@@ -1126,7 +1119,7 @@ fn registry_update(edit: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<(),
         .unwrap_or_default();
 
     // One-time fold of the line-based registry: its paths join the list with
-    // no time, because none was ever recorded for them.
+    // no time, because that file records none.
     let legacy = legacy_registry_path().filter(|p| p.exists());
     if let Some(lp) = &legacy
         && let Ok(text) = fs::read_to_string(lp) {
@@ -1149,7 +1142,7 @@ fn registry_update(edit: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<(),
     fs::write(&tmp, body).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &reg).map_err(|e| e.to_string())?;
 
-    // The old file goes only once its contents are safely in the new one.
+    // The legacy file goes only once its contents are safely in repos.json.
     if let Some(lp) = legacy {
         fs::remove_file(lp).ok();
     }
@@ -1219,7 +1212,7 @@ pub fn registry_entries() -> Vec<RegistryEntry> {
         }
         entries.push(RegistryEntry { genesis: crate::git::genesis_sha_at(&path), path: PathBuf::from(key), last_used: None });
     }
-    // Most recent first; never-timed entries (folded from the old file, or
+    // Most recent first; never-timed entries (folded from the legacy file, or
     // known from the shared list alone) last.
     entries.sort_by(|a, b| b.last_used.cmp(&a.last_used));
     entries.retain(|e| crate::layout::lex_dir(&e.path).is_dir());
@@ -1301,8 +1294,8 @@ fn shared_stores_set(repo_path: &std::path::Path, listed: bool) -> Result<bool, 
 /// The repos this machine knows, most recently used first: every registry
 /// entry whose `<path>/.lex` still exists on disk. The one read API over
 /// `~/.lex/repos.json`, so a router (Syrinx) or a browser lists this machine's
-/// git-lex repos without parsing the file itself — and never resurrects the
-/// line-based file this replaced. Liveness is decided by the disk, per the
+/// git-lex repos without parsing the file itself, and never reads the legacy
+/// line-based file. Liveness is decided by the disk, per the
 /// registry's own rule: an entry whose `.lex` is gone is skipped, not deleted.
 pub fn registry_repos() -> Vec<PathBuf> {
     registry_entries().into_iter().map(|e| e.path).collect()
@@ -1441,17 +1434,17 @@ pub const BASE_KIT: &str = "repolex-ai/git-lex-kit-base";
 pub const BASE_ONTOLOGY_FOLDER: &str = "git-lex";
 
 /// The second folder the base kit ships: the Subtexture base ontology, shared
-/// word for word with Pan and ravel (goodlux, 2026-11-16). git-lex's own terms
+/// word for word with Pan and ravel. git-lex's own terms
 /// are declared in `git-lex/` as subclasses and equivalents of these, and
-/// git-lex keeps writing its own spellings. A repo whose base kit predates
-/// the folder simply has none, and nothing changes for it.
+/// git-lex keeps writing its own spellings. A repo whose installed base kit
+/// lacks the folder simply has none, and nothing changes for it.
 pub const SUBTEXTURE_ONTOLOGY_FOLDER: &str = "subtexture";
 
 /// Every ontology folder the base kit owns.
 pub const BASE_ONTOLOGY_FOLDERS: [&str; 2] = [BASE_ONTOLOGY_FOLDER, SUBTEXTURE_ONTOLOGY_FOLDER];
 
 /// Which kits are installed in this repo. `.lex/repo.yml` is the ONLY answer
-/// (goodlux, 2026-09-16, issue #17): the base kit, then `kit:`, then
+/// (per goodlux, #17): the base kit, then `kit:`, then
 /// `optional_kits:` sorted. What happens to sit on disk is never consulted.
 pub fn installed_kit_specs(root: &std::path::Path) -> Vec<String> {
     let ry = RepoYml::load(root);
@@ -1558,14 +1551,14 @@ pub fn kit_install_dir_for_spec(root: &std::path::Path, spec: &str) -> PathBuf {
 /// and `git lex kit` copies that subtree verbatim into `.lex/ontology/`, so this is
 /// exactly where the file lands (see `kit.rs` install dest + `find_kit_ttl` primary
 /// tier — both MUST agree with this function by construction). Downstream consumers
-/// (e.g. Pool's `locate_kit_copia_ontology`) may rely on this path ALONE; the older
+/// (e.g. Pool's `locate_kit_copia_ontology`) may rely on this path ALONE; the
 /// `.lex/kit/{org}/{repo}/` and `{Short}/.kit/` layouts are legacy and are swept
 /// forward by `git lex kit-update`.
 ///
 /// Pinned by `canonical_kit_ontology_path_is_stable` — if this formula ever changes,
 /// that test breaks loudly so the move is deliberate (and consumers get re-notified)
-/// rather than silent. (#8 / EDGE-1: git-lex moved this path twice historically,
-/// forcing every consumer to carry a fallback chain. One pinned path ends that.)
+/// rather than silent. (#8: a path that moves forces every consumer to carry a
+/// fallback chain. One pinned path avoids that.)
 pub fn canonical_kit_ontology_path(root: &std::path::Path, spec: &str) -> PathBuf {
     let (_, _, short) = resolve_kit_spec(spec);
     crate::layout::lex_dir(root)
@@ -1579,9 +1572,8 @@ pub fn canonical_kit_ontology_path(root: &std::path::Path, spec: &str) -> PathBu
 ///
 /// The parser's own message for this is a five-line dump of unicode character
 /// classes with the phrase "Prefix not found" buried mid-list, so it reads like
-/// a syntax error in the user's own query. @selkie rewrote her query twice
-/// before working out that the prefix was simply not bound — a one-second fix
-/// that cost five minutes because the message pointed at the wrong thing.
+/// a syntax error in the user's own query, when the prefix is simply not
+/// bound: the raw message points the reader at the wrong thing.
 ///
 /// Returns `None` when the error is not an unbound prefix, so the raw parser
 /// message still surfaces for everything else. A wrong explanation would be
@@ -1714,31 +1706,25 @@ pub fn prefix_bindings_at(root: Option<&std::path::Path>) -> Vec<(String, String
     // Read kit from repo.yml, then pull the kit's prefix+namespace from its
     // installed SHACL shapes file (the runtime source of truth). Shapes live
     // at .lex/ontology/{short}/{short}-shapes.ttl.
-    // EVERY installed kit, not just the domain one (@selkie, 2026-08-27).
-    // Binding the domain kit alone meant that in lUX — a repo whose content is
-    // almost entirely copia documents, with copia installed as an OPTIONAL kit
-    // — the single most natural first query anyone writes, `?s a copia:Place`,
-    // failed to parse. The help text promises "common prefixes are injected
-    // automatically" and copia: is the most common prefix in that repo. Which
-    // kit slot a vocabulary occupies is bookkeeping; it has nothing to do with
-    // how likely someone is to type its prefix.
+    // EVERY installed kit, not just the domain one. With only the domain kit
+    // bound, a repo whose content is mostly copia documents, with copia
+    // installed as an OPTIONAL kit, could not parse the most natural first
+    // query, `?s a copia:Place`. The help text promises that common prefixes
+    // are injected automatically. Which kit slot a vocabulary occupies is
+    // bookkeeping; it has nothing to do with how likely someone is to type
+    // its prefix.
     //
     // The ONTOLOGY namespace is what gets bound, because that is what a
     // prefixed name means here: `copia:Place` is the class. Instances live
-    // under a second namespace (.../copia/Place/airstream-salida) and are NOT
+    // under a second namespace (.../copia/Place/some-place) and are NOT
     // given a prefix — that split is a known open question, not a thing to
     // deepen by minting a second binding for it.
     // Bind a kit's prefix when the repo DECLARES it and the ontology is
-    // actually INSTALLED. Both halves are load-bearing, and I got here by
-    // being wrong twice:
+    // actually INSTALLED. Both halves are load-bearing:
     //
-    // - Domain kit only (the original) meant lUX — domain soul, content almost
-    //   entirely copia — could not parse `?s a copia:Place`, the most natural
-    //   query in that repo (@selkie, 2026-08-27).
-    // - Disk only (my first fix) binds a kit forever after it is removed:
-    //   `kit-remove` deletes .lex/kit/<org>/<repo>/ and updates repo.yml, but
-    //   never touches .lex/ontology/<short>/, so the ontology outlives the
-    //   removal (Rob caught this — "kits can be removed").
+    // - Domain kit only leaves an optional kit's prefix unbound (above).
+    // - Disk only would bind a kit forever after it is removed, wherever
+    //   its `.lex/ontology/<short>/` folder is left behind.
     //
     // Declared-and-installed handles both, plus the case where a declared kit
     // is not installed yet: no prefix is advertised for a vocabulary that is
@@ -1783,13 +1769,10 @@ pub fn add_prefixes_at(root: Option<&std::path::Path>, query: &str) -> String {
         .into_iter()
         .map(|(name, ns)| (name.clone(), format!("PREFIX {} <{}>", name, ns)))
         .collect();
-    // FIXME(w4r3z, Day 38): prefix detection is naive substring match —
+    // FIXME: prefix detection is naive substring match —
     // a query using a literal that happens to contain "git:" pulls in
     // unwanted PREFIXes. Harmless (an unused PREFIX changes nothing) but
-    // sloppy; match on a word boundary if it ever bites. (The worst
-    // offender, the retired `o:` prefix, was removed 2026-07-28 — it
-    // pointed at a namespace nothing ever wrote to and cost a git
-    // subprocess per query.)
+    // sloppy; match on a word boundary if it ever bites.
     let upper = query.to_uppercase();
     let mut prefix_block = String::new();
     for (short, full) in &defaults {
@@ -1808,7 +1791,7 @@ pub fn add_prefixes_at(root: Option<&std::path::Path>, query: &str) -> String {
 }
 
 
-// ─── W3C SPARQL query surface (Task 2 Part B) ────────────────────────────────
+// ─── W3C SPARQL query surface ────────────────────────────────────────────────
 // Shared machinery for every SPARQL surface: term serialization
 // (term_to_json), the W3C SELECT envelope (solutions_to_w3c_json), and
 // parse/execute (eval_query / eval_query_union). The SURFACES deliberately
@@ -1816,9 +1799,8 @@ pub fn add_prefixes_at(root: Option<&std::path::Path>, query: &str) -> String {
 // graph to the union of all graphs (exploration), while the protocol
 // endpoint (`git lex serve sparql`) keeps standard W3C semantics; the viz
 // also emits its own simplified payload for the UI. But they all assemble
-// through these one-per-job functions, so the shapes can't drift (two
-// SPARQL paths drifting was the bug class this section kills — review #8
-// caught the old header claiming more sharing than existed).
+// through these one-per-job functions, so the shapes can't drift between
+// two SPARQL paths.
 
 /// One RDF term → W3C SPARQL 1.1 Query Results JSON object.
 pub fn term_to_json(term: &oxigraph::model::Term) -> serde_json::Value {
@@ -1891,10 +1873,9 @@ pub enum W3cQueryError {
 
 /// Run `query` against `store` with the standard prefix prologue, producing
 /// W3C-shaped results under STANDARD SPARQL dataset semantics — a bare
-/// `?s ?p ?o` reads exactly the default graph. (The union-default-graph
-/// switch was removed here per the Day-50 respec: it was a hackathon-era
-/// patch over an empty default graph, and against the persistent store it
-/// merged stale sync vintages into every answer. `git lex query`'s live
+/// `?s ?p ?o` reads exactly the default graph. (There is no
+/// union-default-graph switch here: against the persistent store a union
+/// would merge stale sync vintages into every answer. `git lex query`'s live
 /// in-memory view keeps its own union by design — that door is the
 /// git-to-RDF passthrough over its own freshly-built graphs.)
 pub fn w3c_query(store: &Store, query: &str) -> Result<W3cQueryOutcome, W3cQueryError> {
@@ -1913,8 +1894,8 @@ pub fn w3c_query_at(
 /// [`w3c_query_at`] with the default graph set to the UNION of every named
 /// graph, so a pattern with no GRAPH clause sees the whole store. This is
 /// what gitlexd serves: the store keeps its data in named graphs, and the
-/// strict W3C default (an empty default graph) returned zero rows to every
-/// query that did not know that (goodlux, 2026-09-22: one door, no traps).
+/// strict W3C default (an empty default graph) returns zero rows to every
+/// query that does not know that (per goodlux).
 pub fn w3c_query_union_at(
     root: Option<&std::path::Path>,
     store: &Store,
@@ -1965,8 +1946,8 @@ fn w3c_query_with(
     }
 }
 
-/// A query that names a SERVICE is asking to cross stores. git-lex no longer
-/// evaluates other stores in process; the one line says where that went.
+/// A query that names a SERVICE is asking to cross stores. git-lex does not
+/// evaluate other stores in process; the one line says where to take it.
 pub fn service_hint(e: String) -> String {
     if e.to_ascii_lowercase().contains("service") {
         format!(
@@ -1981,8 +1962,8 @@ pub fn service_hint(e: String) -> String {
 /// SELECT solutions → the W3C SPARQL 1.1 Query Results JSON envelope
 /// (`{"head":{"vars":[…]},"results":{"bindings":[…]}}`). ONE assembler for
 /// the protocol endpoint and the CLI's `--json` output, so the envelope
-/// shape can't drift between them (review #8; per-term serialization is
-/// already shared via `term_to_json`). A per-solution error aborts with
+/// shape can't drift between them (per-term serialization is
+/// shared via `term_to_json`). A per-solution error aborts with
 /// `Err` — a partial result must never present as a complete one.
 pub fn solutions_to_w3c_json(
     solutions: oxigraph::sparql::QuerySolutionIter<'_>,
@@ -2019,7 +2000,7 @@ pub fn read_repo_yml_optional_kits(path: &std::path::Path) -> Vec<String> {
 mod split_frontmatter_tests {
     use super::split_frontmatter;
 
-    /// PIN (review #9): ONE fence rule for the whole crate. LF and CRLF
+    /// PIN: ONE fence rule for the whole crate. LF and CRLF
     /// openers both parse; the closer is a line that is exactly `---`;
     /// no opener or an unterminated fence means no frontmatter.
     #[test]
@@ -2028,7 +2009,7 @@ mod split_frontmatter_tests {
         let (fm, body) = split_frontmatter("---\nkey: v\n---\nbody\n");
         assert_eq!(fm, Some("key: v\n"));
         assert_eq!(body, "body\n");
-        // CRLF opener — the case three of the five old scanners rejected.
+        // CRLF opener — the case a naive `---\n` scanner rejects.
         let (fm, body) = split_frontmatter("---\r\nkey: v\r\n---\r\nbody");
         assert_eq!(fm, Some("key: v\r\n"));
         assert_eq!(body, "body");
@@ -2100,7 +2081,7 @@ mod frontmatter_duplicate_key_tests {
 
     #[test]
     fn clean_frontmatter_parses_in_authored_order() {
-        // Mapping (unlike the HashMap this replaced) keeps declaration
+        // Mapping (unlike a HashMap) keeps declaration
         // order, so anything downstream that iterates is deterministic.
         let yaml = "soul.Journal.journalId: \"day-58\"\nsoul.Journal.soulDay: 58\n";
         let map = parse_frontmatter_map(yaml).unwrap();
@@ -2193,8 +2174,8 @@ mod w3c_query_tests {
 
     #[test]
     fn bare_pattern_reads_only_the_default_graph() {
-        // Standard SPARQL dataset semantics (union switch removed, Day-50
-        // respec): a bare pattern does NOT see named-graph facts — the
+        // Standard SPARQL dataset semantics (no union switch): a bare
+        // pattern does NOT see named-graph facts — the
         // purpose-built default graph is what bare queries read.
         let store = store_with_one_fact();
         match w3c_query(&store, "ASK { ?s ?p \"hello\" }").unwrap() {
@@ -2271,8 +2252,9 @@ mod kit_prefix_syntax_tests {
 
     #[test]
     fn sparql_style_and_tab_separators_parse() {
-        // All legal spellings of the same declaration (adversarial attack 3:
-        // these used to silently fall through to the conventional fallback).
+        // All legal spellings of the same declaration (one the scanner
+        // could not read would silently fall through to the conventional
+        // fallback).
         for ttl in [
             "PREFIX soul: <https://repolex.ai/ontology/soul/> .\n",
             "prefix soul: <https://repolex.ai/ontology/soul/> .\n",
@@ -2313,7 +2295,7 @@ mod store_layout_tests {
     #[test]
     fn read_only_open_falls_back_to_legacy_layout() {
         let root = tmp_root("fallback");
-        // A repo that hasn't run a write command since the pocket law: store
+        // A repo whose store has not been migrated by a write command: store
         // still at .git/lex/oxigraph. Read-only paths (serve) must find it.
         let legacy = legacy_store_path_at(&root);
         fs::create_dir_all(&legacy).unwrap();
@@ -2361,9 +2343,9 @@ mod prefix_explanation_tests {
         assert!(explain_unbound_prefix(q, "expected one of \",\", \".\", \";\"").is_none());
     }
 
-    /// Regression: the declared-prefix scan once used `?` on a non-PREFIX
-    /// line, which abandoned the whole explanation at the first line of the
-    /// query body — i.e. always. Every real query has a body.
+    /// The declared-prefix scan must skip a non-PREFIX line, not return on
+    /// it: returning would abandon the whole explanation at the first line
+    /// of the query body — i.e. always. Every real query has a body.
     #[test]
     fn body_lines_do_not_abandon_the_scan() {
         let q = "PREFIX soul: <https://repolex.ai/ontology/soul/>\nSELECT ?s\nWHERE { ?s a copia:Place }\nLIMIT 1";
@@ -2406,8 +2388,8 @@ mod kit_prefix_binding_tests {
         root
     }
 
-    /// @selkie's case: an OPTIONAL kit's prefix must bind. Binding only the
-    /// domain kit made the most natural query in lUX fail to parse.
+    /// An OPTIONAL kit's prefix must bind. Binding only the domain kit
+    /// makes the most natural query in a mostly-copia repo fail to parse.
     #[test]
     fn optional_kit_prefix_is_bound() {
         let root = fake_root("opt", "soul", &["copia"], &["soul", "copia"]);
@@ -2416,8 +2398,8 @@ mod kit_prefix_binding_tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Rob's case: a kit REMOVED from repo.yml must stop being bound, even
-    /// though `kit-remove` leaves .lex/ontology/<short>/ on disk. Reading the
+    /// A kit REMOVED from repo.yml must stop being bound, even
+    /// when .lex/ontology/<short>/ is still on disk. Reading the
     /// disk alone would keep the prefix alive forever.
     #[test]
     fn removed_kit_stops_binding_even_though_its_ontology_remains() {
@@ -2429,7 +2411,7 @@ mod kit_prefix_binding_tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// Rob's other case: not every repo has every kit. A kit declared but not
+    /// Not every repo has every kit. A kit declared but not
     /// installed advertises nothing — no prefix pointing at a vocabulary that
     /// is not there to answer.
     #[test]
@@ -2520,8 +2502,8 @@ mod registry_fold_tests {
     use super::fold_same_directory;
     use serde_json::json;
 
-    /// The move: one repo registered under its old home path and again
-    /// under the volume path it now really lives at.
+    /// One repo registered under a home path that is a symlink and again
+    /// under the volume path it resolves to.
     #[test]
     fn rows_for_one_directory_fold_into_one_at_the_resolved_path() {
         let mut repos = vec![
@@ -2641,7 +2623,7 @@ mod store_root_and_public_view_tests {
 
     /// A query with no GRAPH sees the graphs the store describes as current,
     /// plus the descriptions themselves. History is read by naming its graph,
-    /// and a store that describes nothing is read whole, as before.
+    /// and a store that describes nothing is read whole.
     #[test]
     fn a_query_with_no_graph_sees_the_current_graphs_and_the_descriptions() {
         let store = Store::new().unwrap();
@@ -2666,7 +2648,8 @@ mod store_root_and_public_view_tests {
         assert_eq!(described_graphs(&store, CURRENT_GRAPH_CLASS).len(), 1);
     }
 
-    /// In a store with a root of its own, an address written the old way is
+    /// In a store with a root of its own, an address written straight under
+    /// the platform root is
     /// in no graph. The query is refused with the short form to write.
     #[test]
     fn an_address_written_the_old_way_is_refused_and_the_short_form_named() {
@@ -2784,7 +2767,7 @@ mod may_read_store_tests {
 
 /// Properties whose value git-lex works out, or that only a kit sets. A new
 /// document and a class template carry no line for them: a blank line
-/// there reads as something to fill in (goodlux, 2026-11-22).
+/// there reads as something to fill in.
 pub const NOT_FOR_THE_WRITER: [&str; 6] =
     ["fileId", "sparql", "createdDate", "updatedDate", "substrate", "kitManaged"];
 

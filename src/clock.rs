@@ -6,7 +6,7 @@
 //! disagree about the zone. Turning seconds into a calendar date is done
 //! here, in arithmetic, so no date crate enters the build.
 //!
-//! Output shapes are the ones `date -Iseconds` and `date +%Y-%m-%d` gave,
+//! Output shapes are the ones `date -Iseconds` and `date +%Y-%m-%d` print,
 //! byte for byte, because the values are permanent records:
 //! `2026-09-17T02:41:05-07:00` (a valid xsd:dateTime) and `2026-09-17`.
 
@@ -72,8 +72,8 @@ mod tests {
         assert_eq!(format_rfc3339(0, 0), "1970-01-01T00:00:00+00:00");
     }
 
-    /// The shape `date -Iseconds` printed on the machine that wrote the
-    /// records already in souls: `2026-09-17T02:41:05-07:00`.
+    /// The shape `date -Iseconds` prints, which stored records already
+    /// hold: `2026-09-17T02:41:05-07:00`.
     #[test]
     fn pacific_daylight_time_matches_the_date_program() {
         assert_eq!(format_rfc3339(1_789_638_065, -420), "2026-09-17T02:41:05-07:00");

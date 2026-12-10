@@ -5,15 +5,11 @@
 //!
 //! - `generate_frontmatter_nquads` — the "now" graph: current-state frontmatter
 //!   extraction. (Body links are markdown links, extracted in `extraction.rs`;
-//!   the wikilink reader was retired 2026-08-06, Rob-ruled.)
+//!   wikilinks are not read, per goodlux.)
 //! - `load_lex_nquads` — slurp any `.lex/**/*.nq` files the user wrote by hand.
 //!
 //! The git machinery layer lives in `git2_nquads` (library reads, `git2:`
-//! vocab); the old shell-out `generate_git_nquads` (`git:` vocab, plus the
-//! write-only changeset/blame/language layers nothing consumed) was removed
-//! at the git2 cutover.
-//!
-//! Peeled out of `main.rs` during modularization.
+//! vocab).
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -31,12 +27,12 @@ use crate::resolve;
 /// A silently unwritten sidecar is a permanent history gap: the committed
 /// sidecar diff is the one graph's ONLY event source, so "couldn't write,
 /// carried on" means facts that never happened as far as history is
-/// concerned (review finding A8).
+/// concerned.
 pub fn write_sidecar_loud(path: &std::path::Path, content: &str) -> Outcome {
     // Already byte-identical → nothing to do. The walk regenerates EVERY
-    // sidecar on EVERY run, so on a repo where one file changed this was
-    // thousands of writes of bytes already on disk (5,840 of them per sync
-    // on the fleet's largest repo — 2026-08-23 measurement).
+    // sidecar on EVERY run, so on a repo where one file changed, writing
+    // unconditionally would mean thousands of writes of bytes already on
+    // disk per sync on a large repository.
     //
     // Skipping is safe precisely BECAUSE the test is on content: the end
     // state is identical either way, and the file's own bytes are the
@@ -60,7 +56,7 @@ pub fn write_sidecar_loud(path: &std::path::Path, content: &str) -> Outcome {
 /// Remove a stale sidecar, failing the process on error (already-gone is
 /// fine — that's the desired end state). A stale sidecar that survives
 /// removal keeps its facts alive forever: the sync diff never sees the
-/// lines vanish, so the retraction events never exist (review finding A3).
+/// lines vanish, so the retraction events never exist.
 pub fn remove_sidecar_loud(path: &std::path::Path) -> Outcome {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new(format!(
@@ -83,12 +79,10 @@ pub fn nq_escape(s: &str) -> String {
 /// encoders below).
 /// Author-actionable diagnostics emitted during this process's extraction.
 ///
-/// @w3bl0rd-web, 2026-08-27: these print ABOVE the success line, which is the
-/// exact channel that hid four failed-to-sync-skill errors on every save in his
-/// repo for nineteen days — nobody reads upward from "Saved". A COUNT below the
-/// success line puts the number where the eye actually lands. Compatible with
-/// whatever Rob rules for the warning stream itself: this adds a summary, it
-/// does not move or reshape the lines.
+/// These print ABOVE the success line, where a reader who stops at "Saved"
+/// does not see them, so a recurring error can go unnoticed for a long time.
+/// A COUNT below the success line puts the number where the eye lands. It is
+/// a summary only: the lines themselves are not moved or reshaped.
 static AUTHOR_WARNINGS: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
@@ -218,7 +212,7 @@ pub fn load_lex_nquads() -> String {
     // Recursively find all .nq files. `.lex/_ignore/` is machine-local
     // derived state, never hand-written triples: its walk-cache fragments
     // are the working-tree view the query path has already built, so
-    // reading them loaded every document twice.
+    // reading them would load every document twice.
     fn walk_nq(dir: &std::path::Path, skip: &std::path::Path, nq: &mut String) {
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.filter_map(|e| e.ok()) {
@@ -246,8 +240,8 @@ pub fn load_lex_nquads() -> String {
 /// THE repo document walker. Every consumer walks the same file set —
 /// `.md` and `.txt`, dot-entries skipped, paths git ignores skipped —
 /// through this one function. Call sites that need a narrower set filter
-/// EXPLICITLY (see `is_template`); the four hand-rolled walkers this
-/// replaces had drifted into three different file policies.
+/// EXPLICITLY (see `is_template`); separate walkers would drift into
+/// different file policies.
 ///
 /// git's ignore rules are git's own (`.gitignore` at every level,
 /// `.git/info/exclude`, the global excludes file): libgit2 answers the
@@ -301,8 +295,8 @@ pub fn is_template(path: &std::path::Path) -> bool {
 
 /// Everything the shared emitter resolves against, built ONCE per run:
 /// the slug/path indexes over the repo's documents and the all-kits
-/// ontology tables. Sync used to build the indexes twice per run (once
-/// inside frontmatter generation, again for the history walk).
+/// ontology tables. Frontmatter generation and the history walk share the
+/// one context, so the indexes are not built twice per run.
 pub struct ResolverContext {
     pub files: Vec<PathBuf>,
     pub path_index: HashSet<String>,
@@ -316,33 +310,32 @@ pub struct ResolverContext {
     pub kit_namespaces: HashMap<String, String>,
     /// Law-6 reference ranges: property IRI → range class IRI, from
     /// installed kit TTLs (owl:ObjectProperty + non-XSD rdfs:range).
-    /// IRI-keyed (2026-08-20) so INHERITED properties join — the authoring
-    /// kit's `{kit}/{prop}` key missed ranges declared where the property
+    /// IRI-keyed so INHERITED properties join — a key of the authoring
+    /// kit's `{kit}/{prop}` would miss ranges declared where the property
     /// lives. A declared range makes the property's authored value a
     /// TARGET ID, resolved to `<range-app>/<RangeClass>/<id>` at emission;
     /// range git-lex:Thing (THING_CLASS_IRI) is the angle-bracket lane
-    /// (identifier form only); without any range, the legacy path/IRI
+    /// (identifier form only); without any range, the path/IRI
     /// resolver applies (resolve.rs).
     pub ref_ranges: HashMap<String, String>,
     /// "{kit}/{Class}/{prop}" → the property's DECLARED IRI, from the
-    /// generated shapes. The predicate used to be built by gluing the
-    /// document's own kit namespace onto the key's property segment, which was
-    /// right only while every property a class carried came from that class's
-    /// own kit. Inheritance ended that (#104): `soul.Note.title` would have
-    /// emitted `.../soul/title` for a property declared at
-    /// `.../git-lex/title`. The ontology says where a property lives; the
-    /// emitter now asks instead of assuming.
+    /// generated shapes. Gluing the document's own kit namespace onto the
+    /// key's property segment is right only when every property a class
+    /// carries comes from that class's own kit, and with inheritance it does
+    /// not (#104): `soul.Note.title` would emit `.../soul/title` for a
+    /// property declared at `.../git-lex/title`. The ontology says where a
+    /// property lives; the emitter asks instead of assuming.
     pub prop_iris: HashMap<String, String>,
     /// "{kit}/{prop}" → optional replacement for owl:deprecated properties.
-    /// Retired-by-deprecation keys are DECLARED (history stays replayable);
+    /// Deprecated keys are DECLARED (history stays replayable);
     /// the save-time note teaches the deprecation instead of falsely
     /// claiming the key does not exist.
     pub deprecated_props: HashMap<String, Option<String>>,
     /// "{kit}/{prop}" → domain-open properties (no rdfs:domain — usable on
     /// any class), read straight from the ontology TTLs. Shapes are
     /// per-class, so every shapes-derived table above is blind to these by
-    /// construction — which is how a genuinely declared key was false-warned
-    /// as nonexistent (#82, soul:relatedTo). No class in the key on purpose:
+    /// construction; without this table a genuinely declared key would be
+    /// warned about as nonexistent (#82). No class in the key on purpose:
     /// no domain means every class is in scope.
     pub domain_open_props: HashMap<String, crate::ontology::DomainOpenProp>,
 }
@@ -367,7 +360,7 @@ impl ResolverContext {
 }
 
 /// The universal Thing class (git-lex.ttl). As a DECLARED RANGE it is the
-/// "angle-bracket field" switch (Rob-ruled 2026-08-20): the target could be
+/// "angle-bracket field" switch (per goodlux): the target could be
 /// any class in any kit, so the authored value must carry its own namespace
 /// and class — the identifier form `<namespace/Class/id>`, resolved by
 /// `resolve::resolve_thing_reference`, everything else rejected at save.
@@ -410,7 +403,7 @@ pub(crate) fn derive_query_sparql(
 }
 
 /// The Subtexture base ontology's root class. `git-lex:Thing` is declared a
-/// subclass of it; a kit may name either as a range (goodlux, 2026-11-16).
+/// subclass of it; a kit may name either as a range (per goodlux).
 pub const SUBTEXTURE_THING_CLASS_IRI: &str = "https://repolex.ai/ontology/subtexture/Thing";
 
 /// Is this range "any Thing, any class"? True for `git-lex:Thing` and for
@@ -421,8 +414,8 @@ pub fn is_thing_root(range_iri: &str) -> bool {
 }
 
 /// A Thing IRI derived from a range CLASS IRI + a bare target id:
-/// `https://repolex.ai/ontology/copia/Being` + `lux`
-/// → `https://repolex.ai/copia/Being/lux` (universal instance law; the
+/// `https://repolex.ai/ontology/copia/Being` + `alice`
+/// → `https://repolex.ai/copia/Being/alice` (universal instance law; the
 /// class's own namespace decides the application, so cross-kit ranges
 /// resolve into the right id-space). Returns the bracketed IRI.
 pub fn thing_iri_from_range(range_class_iri: &str, id: &str) -> Option<String> {
@@ -440,7 +433,7 @@ pub fn thing_iri_from_range(range_class_iri: &str, id: &str) -> Option<String> {
 }
 
 /// The per-file subject anchors of the two identity planes (identity model
-/// Laws 1–5, Rob-ruled 2026-07-30). Derived ONCE per file from its full
+/// Laws 1–5, per goodlux). Derived ONCE per file from its full
 /// sidecar line set, then every line emits against the right plane:
 ///
 /// - `file_uri` — the File node `git-lex/File/<path>`: linksTo edges,
@@ -461,15 +454,15 @@ pub struct FileSubjects {
 
 /// A kit's a-box (application) base from its ontology namespace:
 /// `https://repolex.ai/ontology/soul/` → `https://repolex.ai/soul/` — the
-/// universal instance law (`<application>/<Class>/<id>`, Rob Day-50),
+/// universal instance law (`<application>/<Class>/<id>`, per goodlux),
 /// derived from the installed TTL's own declaration, never hardcoded.
 ///
 /// A kit under the platform's own ontology address lands under THIS STORE's
 /// root (`https://repolex.ai/{squad}/{store}/soul/`), the same root an
-/// authored `<soul/Note/x>` is read against. Before this, a bare id with a
-/// class range (`copia.Item.equippedByBeingId: sylkie`) was looked up at the
-/// platform root while every Thing sat under the store's, and save refused
-/// each one as a reference to nothing (s3lk13, 2026-11-19: 195 of them).
+/// authored `<soul/Note/x>` is read against. Otherwise a bare id with a
+/// class range (`copia.Item.equippedByBeingId: alice`) would be looked up at
+/// the platform root while every Thing sits under the store's, and save
+/// would refuse each one as a reference to nothing.
 fn app_base_from_kit_ns(kit_ns: &str) -> String {
     app_base_under(kit_ns, crate::git::store_root())
 }
@@ -488,19 +481,19 @@ fn app_base_under(kit_ns: &str, store_root: &str) -> String {
 ///
 /// Thing-anchor derivation: the file's class is the FIRST kit-classed line's
 /// class (resolved against the ontology, same rule as type emission); its id
-/// property IS `<className>Id` — CONVENTION-AS-LAW, Rob-ruled 2026-08-02:
-/// "shouldn't the id property always be the classNameId?" Every
-/// file-expressed class conforms (soul 17/17, copia, File→fileId); the
-/// pattern-breakers (pool's cid, git2's sha) are machine-derived classes
-/// that never pass through frontmatter, documented non-cases. The name is
+/// property IS `<className>Id` — CONVENTION-AS-LAW, per goodlux: the id
+/// property of a class is always named after the class. Every
+/// file-expressed class conforms (File→fileId included); the classes that
+/// do not (a content id, a commit sha) are machine-derived and never pass
+/// through frontmatter. The name is
 /// validated against the class's DECLARED properties, so a class that
-/// ships no `<class>Id` property anchors nothing and says so — the
-/// lintable guarantee, now enforced at the kit level rather than by a
-/// per-class annotation. A classed file whose id VALUE is absent anchors
-/// NOTHING (facts stay on the File node) and warns: pre-migration corpora
-/// hit this constantly, and the warning is the Phase-4 work list.
-/// (Flipping that warning to a save-time reject is the post-migration
-/// step — see the identity model doc §2.3.)
+/// ships no `<class>Id` property anchors nothing and says so — a
+/// guarantee that can be linted at the kit level, with no per-class
+/// annotation. A classed file whose id VALUE is absent anchors
+/// NOTHING (facts stay on the File node) and warns: documents written
+/// without ids hit this, and the warning lists the work to do.
+/// (It is a warning, not a save-time reject — see the identity model
+/// doc §2.3.)
 pub fn derive_file_subjects(
     spo_lines: &[String],
     relpath_str: &str,
@@ -511,8 +504,8 @@ pub fn derive_file_subjects(
 ) -> FileSubjects {
     let file_uri = format!("<{}>", crate::git::file_iri(&uri_encode_path(relpath_str)));
 
-    // First kit-classed line decides the file's class (existing single-class
-    // rule; other classes' lines warn at emission as before).
+    // First kit-classed line decides the file's class (the single-class
+    // rule; other classes' lines warn at emission).
     let mut anchor: Option<(String, String)> = None; // (kit, canonical class)
     for line in spo_lines {
         let parts: Vec<&str> = line.splitn(3, " | ").collect();
@@ -532,7 +525,7 @@ pub fn derive_file_subjects(
         return FileSubjects { file_uri, thing_uri: None, thing_key: None };
     };
 
-    // ═══ THE UNIVERSAL id LANE (Rob-ruled 2026-08-21) — tried FIRST. ═══
+    // ═══ THE UNIVERSAL id LANE (per goodlux) — tried FIRST. ═══
     // `{kit}.{Class}.id` (git-lex:id, inherited onto every Thing subclass)
     // carries the Thing's FULL address: `<namespace/Class/identifier>`.
     // The id value is THE identity authority — namespace, class, and
@@ -543,9 +536,10 @@ pub fn derive_file_subjects(
     // wins — the file's kit-line facts still anchor to the id's Thing.
     //
     // The per-class convention lane below (`noteId` = lowerFirst(Class) +
-    // "Id") is the TRANSITION fallback: the unmigrated corpus anchors
-    // exactly as before; `create` scaffolds BOTH during the window
-    // (Rob-ruled); the one-swoop removal comes after tr1p's deprecation.
+    // "Id") is the TRANSITION fallback: a document with no universal id
+    // anchors by its per-class id; `create` scaffolds BOTH during the
+    // window (per goodlux). TRANSITIONAL — remove once the per-class id
+    // properties are deprecated in the kits.
     let universal_key = format!("{}.{}.id", kit, class);
     let universal_value = spo_lines.iter().find_map(|line| {
         let parts: Vec<&str> = line.splitn(3, " | ").collect();
@@ -623,19 +617,19 @@ pub fn derive_file_subjects(
     // `class` here is the CANONICAL name — resolve_class_segment already
     // granted case tolerance and warned about it. The authored line still
     // carries whatever the author typed. Comparing the whole key as a string
-    // made these two halves disagree: a document written `soul.journal.` was
-    // promoted to class Journal by the resolver and then reported as HAVING NO
-    // ID by this lookup, because `soul.Journal.journalId` != `soul.journal.
-    // journalId`. It fell back to the File IRI while its rdf:type still said
-    // Journal — so class counts looked healthy while the identity was split,
-    // and any join keyed on the instance IRI silently dropped it. @m4rq had 8
-    // of 9 journals in exactly that state (2026-08-27).
+    // would make these two halves disagree: a document written
+    // `soul.journal.` is promoted to class Journal by the resolver and would
+    // then be reported as HAVING NO ID by this lookup, because
+    // `soul.Journal.journalId` != `soul.journal.journalId`. It would fall
+    // back to the File IRI while its rdf:type still said Journal — class
+    // counts would look healthy while the identity was split, and any join
+    // keyed on the instance IRI would silently drop it.
     //
-    // The cure is to grant the id lookup the SAME tolerance the class resolver
-    // already grants, so the two cannot disagree. The class segment matches
+    // So the id lookup grants the SAME tolerance the class resolver
+    // grants, and the two cannot disagree. The class segment matches
     // case-insensitively; kit and property segments stay exact, because
-    // nothing upstream has forgiven those and quietly widening them here would
-    // repeat the mistake in the other direction.
+    // nothing upstream tolerates a difference there and widening them here
+    // would make the two halves disagree in the other direction.
     let id_line_key = format!("{}.{}.{}", kit, class, id_prop);
     let key_matches = |authored: &str| id_key_matches(authored, &kit, &class, &id_prop);
     let id_value = spo_lines.iter().find_map(|line| {
@@ -760,17 +754,15 @@ pub fn emit_file_anchor_nquads(
 /// What each caller needs from the ONE working-tree walk. Three callers,
 /// three shapes — save wants the sidecars and gates but discards the text,
 /// sync wants both, query wants the text and must not write (a read-only
-/// command dirtying the tree was the old behavior, not a feature). A struct
-/// rather than two positional bools: identical adjacent types are how the
-/// emitter's argument-swap bug compiled clean (review #15).
+/// command must not dirty the tree). A struct rather than two positional
+/// bools: with identical adjacent types, swapped arguments compile clean.
 #[derive(Clone, Copy)]
 pub struct NowWalkOpts {
     /// Write/refresh the `.fm.spo` and `.md.spo` sidecars (and remove stale
     /// ones). False on the query path — query never touches the tree.
     pub write_sidecars: bool,
     /// Accumulate and return the now-graph N-Quads text. False on the save
-    /// path, which used to build the full string only to drop it on the
-    /// floor. Resolution, warnings, and the returned error COUNT are
+    /// path, which has no use for the text. Resolution, warnings, and the returned error COUNT are
     /// identical either way — the gates run in full regardless.
     pub build_nquads: bool,
 }
@@ -779,9 +771,8 @@ pub struct NowWalkOpts {
 /// graph. Sidecar writing (`.fm.spo` + `.md.spo`) and N-Quads emission are
 /// selected per caller via [`NowWalkOpts`]. Body linking is markdown links
 /// (`linksTo`), extracted in the SAME pass — one read + one tree-sitter
-/// parse per document; the wikilink reader and commit-message scanning this
-/// doc once promised are retired (Rob-ruled 2026-08-06 — `[[...]]` in a
-/// body is plain prose).
+/// parse per document. Wikilinks are not read and commit messages are not
+/// scanned (per goodlux — `[[...]]` in a body is plain prose).
 /// What one working-tree walk produced.
 pub struct NowWalk {
     /// The now-graph N-Quads (empty unless `build_nquads`).
@@ -815,9 +806,7 @@ pub fn generate_frontmatter_nquads_with(
     // frontmatter plus the git-layer facts derived from the working tree
     // as it exists right now. Contrasts with the ONE graph
     // (LexHistoryGraph), which holds the full event history and its
-    // materialized base layer. (The old sync/<sha> snapshot family this
-    // comment once contrasted against is retired and swept at every sync;
-    // wikilinks/mentions likewise no longer exist anywhere.)
+    // materialized base layer.
     let graph = format!("<{}>", graph_uri("now"));
     let mut nq = String::new();
     let mut total_errors: u32 = 0;
@@ -826,8 +815,9 @@ pub fn generate_frontmatter_nquads_with(
     // + domain + optionals). Frontmatter triples from any kit's properties
     // need correct IRI-vs-literal classification and typed-literal tags
     // (xsd:integer, xsd:date, etc.) regardless of which kit declared the
-    // property. The previous single-kit lookup hid optional-kit datatypes —
-    // e.g. copia:firstVisited (xsd:date) emitted as untyped string.
+    // property. A single-kit lookup would hide optional-kit datatypes —
+    // e.g. an xsd:date property of an optional kit would be emitted as an
+    // untyped string.
 
     // Open git repo for blob hash lookups
     let repo = git2::Repository::discover(".").ok();
@@ -835,14 +825,12 @@ pub fn generate_frontmatter_nquads_with(
     let files = ctx.files.as_slice();
     let (obj_props, kit_namespaces) = (&ctx.obj_props, &ctx.kit_namespaces);
 
-    // Markdown-link lane (th34 #5): the now view used to carry ZERO
-    // document-to-document edges — linksTo lived only in the synced store,
-    // so `git lex query` proved "git-lex discards links" to anyone who
-    // checked. Same extractor, same md-only index as cmd_extract (a
-    // different index here would mean two resolution policies — the A5
-    // disease). Lines are emitted into the graph only, never written to
-    // the .fm.spo sidecar (that stays frontmatter-only; .md.spo is the
-    // link sidecar and cmd_extract owns it).
+    // Markdown-link lane: the now view carries the document-to-document
+    // edges (linksTo), so `git lex query` sees the same links the synced
+    // store holds. One extractor and one md-only index (a different index
+    // here would mean two resolution policies). Link lines are emitted
+    // into the graph and written to the .md.spo sidecar, never to the
+    // .fm.spo sidecar (that stays frontmatter-only).
     let mut md_parser = tree_sitter_md::MarkdownParser::default();
     let mut total_links: usize = 0;
     let md_index: HashSet<String> = files.iter()
@@ -851,17 +839,15 @@ pub fn generate_frontmatter_nquads_with(
         .map(|p| p.to_string_lossy().to_string())
         .collect();
 
-    // entity_classes was used by the old range-aware resolver, which has been
-    // replaced by src/resolve.rs. The range-check approach (matching class IRIs
-    // across kits) had a cross-kit identity bug (squad:Agent ≠ soul:Agent) and
-    // is deferred until cross-kit class equivalence is designed. For now the
-    // resolver trusts bare-slug + full-IRI resolution without range filtering.
+    // The resolver (src/resolve.rs) does no range filtering: matching class
+    // IRIs across kits is wrong without cross-kit class equivalence (one
+    // kit's Agent is not another kit's Agent), which is not designed yet.
 
     // Ensure extract dir exists
     let extract_dir = crate::layout::extract_dir(&root);
     fs::create_dir_all(&extract_dir).ok();
 
-    // The walk cache (incremental-sync spec §4.3, Rob-approved 2026-08-26):
+    // The walk cache (incremental-sync spec §4.3, per goodlux):
     // per-file finished fragments keyed on CONTENT IDENTITY (working-tree
     // blob hash + index blob hash), under a context hash that carries the
     // total gates — the binary and the installed ontology's bytes. Either
@@ -894,7 +880,7 @@ pub fn generate_frontmatter_nquads_with(
     // but the document, so they run on every core, a bounded chunk of
     // files at a time. Everything with an order or a side effect — the
     // cache bookkeeping, sidecar writes, emission, every warning — stays
-    // below, sequential and in file order, exactly as before (#15).
+    // below, sequential and in file order (#15).
     let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
     for chunk in files.chunks(WALK_CHUNK) {
         let jobs: Vec<WalkJob> = chunk
@@ -937,7 +923,7 @@ pub fn generate_frontmatter_nquads_with(
         for (job, prep) in jobs.into_iter().zip(prepared) {
             let WalkJob { filepath, relpath_str, blob_hash, .. } = job;
             let (content, bytes_hash, md_links, stamp) = match prep {
-                // Unreadable docs are LOUD and counted (review #23): skipping one
+                // Unreadable docs are LOUD and counted: skipping one
                 // bypasses the stale-sidecar removal below, so its existing sidecar
                 // keeps asserting facts the sync diff never sees vanish.
                 PreparedFile::Unreadable(e) => {
@@ -956,13 +942,13 @@ pub fn generate_frontmatter_nquads_with(
                     // Its quads append verbatim; its sidecars are already right (same
                     // bytes → same extraction) — PROVIDED the walk that stored the
                     // entry wrote them. `git lex query` extracts without writing
-                    // sidecars (#39): a save after such a query hit the cache here,
-                    // skipped the write, and committed the previous sidecar as this
-                    // document's — silently, and the gate saw disk and index agree.
-                    // A sidecar-writing walk treats that entry as a miss.
+                    // sidecars (#39): if a save after such a query took the hit here,
+                    // it would skip the write and commit the previous sidecar as this
+                    // document's — silently, with disk and index agreeing at the gate.
+                    // So a sidecar-writing walk treats that entry as a miss.
                     // Warnings for unchanged files go quiet until the file is next
-                    // edited — deliberate; they fired at the save that introduced
-                    // them and fire again on any change.
+                    // edited — deliberate; they fire at the save that introduces
+                    // them and again on any change.
                     if let Some((frag, entry)) =
                         cache.hit(&relpath_str, &bytes_hash, &blob_hash, opts.build_nquads)
                         && (entry.sidecars || !opts.write_sidecars)
@@ -1009,19 +995,19 @@ pub fn generate_frontmatter_nquads_with(
 
             // --- Frontmatter extraction ---
             // Only the YAML block is read here. The BODY is deliberately not
-            // parsed: wikilink extraction retired (Rob-ruled 2026-08-06) —
-            // markdown links are the linking story and extraction.rs emits
+            // parsed: wikilinks are not read (per goodlux) —
+            // markdown links are the way to link and extraction.rs emits
             // their `linksTo` lines; `[[...]]` in a body is plain prose.
-            // Historical `linksTo` sidecar lines still replay through the quad
-            // emitter below — history doesn't un-happen.
+            // `linksTo` sidecar lines in history, whatever wrote them, replay
+            // through the quad emitter below.
             let mut spo_lines = Vec::new();
 
-            // ONE frontmatter parser (review #9): the shared fence rule in lib.rs.
+            // ONE frontmatter parser: the shared fence rule in lib.rs.
             if let (Some(yaml_str), _) = crate::split_frontmatter(&content) {
                 // ONE frontmatter YAML parser (#101): the shared duplicate-key
-                // gate in lib.rs. This path used to deserialize into a HashMap,
-                // which accepts a repeated key and keeps only the last value — so
-                // a walk silently re-emitted the same loss the save made.
+                // gate in lib.rs. Deserializing into a HashMap would accept a
+                // repeated key and keep only the last value, so the walk would
+                // silently lose the others.
                 match crate::parse_frontmatter_map(yaml_str) {
                     Ok(yaml) => {
                         for (key_node, value) in &yaml {
@@ -1062,11 +1048,10 @@ pub fn generate_frontmatter_nquads_with(
             }
 
             // Markdown links join the emission stream AFTER the sidecar write —
-            // the .fm.spo sidecar carries frontmatter only (th34 #5; see the
+            // the .fm.spo sidecar carries frontmatter only (see the
             // md_index comment above the loop). This is THE md walk: the same
             // parse also writes the `.md.spo` sidecar (link lines only,
-            // sorted+deduped — the bytes the retired second walk in
-            // extraction.rs produced), so each document is read and
+            // sorted+deduped), so each document is read and
             // tree-sitter-parsed exactly once per run.
             if let Some(parsed) = md_links {
                 match parsed {
@@ -1104,7 +1089,7 @@ pub fn generate_frontmatter_nquads_with(
             }
 
             // --- Generate N-Quads for oxigraph (now graph) ---
-            // Identity model (Rob-ruled 2026-07-30, re-anchor 2026-08-02): two
+            // Identity model (per goodlux): two
             // plane anchors per file. The File node `git-lex/File/<path>` (the
             // path IS the id — Law 4) carries the git layer, links, and fm
             // facts; when the file expresses a Thing with an authored id, the
@@ -1129,11 +1114,11 @@ pub fn generate_frontmatter_nquads_with(
                 "{} <https://repolex.ai/ontology/git-lex/git/path> \"{}\" {} .\n",
                 subjects.file_uri, nq_escape(&relpath_str), graph
             ));
-            // Omit the triple when the hash is unknown (review #51): an
-            // untracked new doc (or a failed repo discovery) used to assert
-            // `git/blobHash ""` — a false fact all untracked files SHARED,
-            // enabling spurious joins. Absence is the honest statement; the
-            // post-save sync fills it in.
+            // Omit the triple when the hash is unknown: for an untracked
+            // new doc (or a failed repo discovery), asserting
+            // `git/blobHash ""` would be a false fact all untracked files
+            // SHARED, enabling spurious joins. Absence is the honest
+            // statement; the post-save sync fills it in.
             if !blob_hash.is_empty() {
                 nq.push_str(&format!(
                     "{} <https://repolex.ai/ontology/git-lex/git/blobHash> \"{}\" {} .\n",
@@ -1198,9 +1183,9 @@ pub fn generate_frontmatter_nquads_with(
         eprintln!("Markdown links: {} from {} files", total_links, md_index.len());
     }
 
-    // Commit-message [[wikilink]] scanning: RETIRED with the wikilink reader
-    // (Rob-ruled 2026-08-06). git-lex reads no wikilinks anywhere; a
-    // bracketed name in a commit subject is prose.
+    // Commit messages are not scanned for [[wikilinks]] (per goodlux).
+    // git-lex reads no wikilinks anywhere; a bracketed name in a commit
+    // subject is prose.
 
     Ok(NowWalk { nquads: nq, errors: total_errors, facts: total_facts })
 }
@@ -1329,7 +1314,7 @@ fn parallel_map<T: Sync, R: Send>(
 
 /// Source documents whose SIDECARS are dirty in git — the on-disk sidecar
 /// diverged from the committed pair (a revert after sync, a hand edit, a
-/// hookless-clone commit). Those sources are forced through the full
+/// commit from a clone without the hook). Those sources are forced through the full
 /// pipeline so the sidecar write converges them; everything else may trust
 /// the cache. One subprocess for the whole walk.
 fn dirty_sidecar_sources(root: &std::path::Path) -> HashSet<String> {
@@ -1361,8 +1346,7 @@ fn dirty_sidecar_sources(root: &std::path::Path) -> HashSet<String> {
 ///
 /// This is the shared triple-emitter used by both `generate_frontmatter_nquads`
 /// (the "now" graph builder) and the history-graph walker — so byte-identical
-/// triples come out of both paths. Extracted from `generate_frontmatter_nquads`
-/// as a behavior-preserving refactor; no logic changes.
+/// triples come out of both paths.
 ///
 /// Arguments:
 /// - `line`: raw `.spo` line in `subject | predicate | object` form
@@ -1374,26 +1358,26 @@ fn dirty_sidecar_sources(root: &std::path::Path) -> HashSet<String> {
 /// - `graph`: target graph IRI (with angle brackets)
 /// - `relpath_str`: source document path relative to repo root (for warnings)
 /// - `ctx`: the shared resolver context (path index + ontology tables),
-///   built once per run — the old signature exploded seven of its fields
-///   into positional params of identical types, so an argument swap
-///   compiled clean and silently broke the emitter (review #15)
+///   built once per run — one struct, because passing its fields as
+///   positional params of identical types would let an argument swap
+///   compile clean and silently break the emitter
 /// - `warn`: true on the live save/sync path (the moment the author can
 ///   act); false on the history walk, which revisits every commit — replay
-///   must not repeat live to-dos (#73). Emission and the returned error
+///   must not repeat the live path's warnings (#73). Emission and the returned error
 ///   COUNT are identical either way; only the printing differs.
 /// - `emitted_types`: in/out dedup set — the caller must zero this per doc
 ///   so each document emits its `rdf:type` assertions at most once
 /// - `out`: the N-Quad buffer being appended to
 /// Detect the documented identifier form `<namespace/Class/id>` written
-/// WITHOUT its angle brackets (tr1p's 2026-08-18 finding, lUX field data:
-/// 104 such values, every one resolving to an address nothing describes).
+/// WITHOUT its angle brackets. Such a value resolves to an address nothing
+/// describes.
 ///
 /// An unbracketed value falls into the rule-5 path lane (resolve.rs), which
 /// glues the WRITING repo's namespace onto it — `soul/Note/x` in a soul repo
-/// lands at `…/soul/soul/Note/x`. The wrong form produces no signal, which is
-/// exactly why a careful author wrote it 104 times against a correct
-/// rdfs:comment. This helper is DETECTION ONLY — resolution is untouched
-/// (changing it is a Rob ruling, options B/C in the 2026_08_18 bug doc).
+/// lands at `…/soul/soul/Note/x`. The wrong form produces no signal of its
+/// own, so an author can repeat it many times without noticing. This helper
+/// is DETECTION ONLY — it does not change resolution (whether the path lane
+/// should resolve such a value differently is a decision for goodlux).
 ///
 /// Fires when the first path segment case-insensitively names an installed
 /// kit AND the value is not a tracked file path. The existence check is what
@@ -1451,13 +1435,10 @@ pub fn emit_spo_line_nquads(
 
     // Hard-fail: [[wikilinks]] in frontmatter values corrupt the graph.
     //
-    // The advice here used to say "write the repo-relative path (e.g.
-    // friend/selkie.md)" and that was actively wrong twice over (@m4rq,
-    // 2026-08-27): for a Thing-valued property the path form is rejected by
-    // the very next check, which tells you to use the angle-bracket address —
-    // so the two messages contradicted each other. And `friend/` is not even a
-    // real folder; class folders are capitalised and live under the kit's base
-    // (Soul/Friend/). It steered people to a value that could not work.
+    // The message teaches the angle-bracket address, not a repo-relative
+    // path: for a Thing-valued property the path form is rejected by the
+    // reference check that follows, so advising a path here would contradict
+    // that check and steer the author to a value that cannot work.
     if predicate != "linksTo" && (object.contains("[[") || object.contains("]]")) {
         if warn {
             eprintln!(
@@ -1482,13 +1463,12 @@ pub fn emit_spo_line_nquads(
                 object, subjects, graph, relpath_str, ctx, warn, emitted_types, out,
             )
         } else if subject == "md.externalLink" || subject == "md.unresolvedLink" {
-            // #97 (B6): these are the markdown-link extractor's OWN lines,
-            // not user frontmatter — and they were falling through to the
-            // fm: lane, landing on `fm:md.externalLink`, an IRI nothing
-            // declares, while the DECLARED md:externalLink sat with zero
-            // instances. The ontology-first rule broken by our own code.
-            // Sidecar lines replay from history too, so mapping at the
-            // reader heals old lines on the next rebuild.
+            // #97: these are the markdown-link extractor's OWN lines,
+            // not user frontmatter. Falling through to the fm: lane they
+            // would land on `fm:md.externalLink`, an IRI nothing
+            // declares, while the DECLARED md:externalLink had no
+            // instances. Sidecar lines replay from history too, and
+            // mapping here, at the reader, covers those as well.
             let local = subject.strip_prefix("md.").unwrap_or(subject);
             out.push_str(&format!(
                 "{} <https://repolex.ai/ontology/git-lex/md/{}> \"{}\" {} .\n",
@@ -1514,24 +1494,22 @@ fn emit_links_to(
     out: &mut String,
 ) -> u32 {
     let mut errors: u32 = 0;
-    // md:linksTo — ONE law (Rob-ruled 2026-08-08): the sidecar object is
+    // md:linksTo — ONE law (per goodlux): the sidecar object is
     // a repo-ROOT-relative path, used as-is. The extractor already
     // resolved the markdown link against its document's folder when it
-    // wrote the sidecar, so resolving again here was the double-join
-    // that minted `Soul/Note/Soul/Note/b.md` File IRIs (review-HIGH).
-    // A leading `/` (the retired 2026-07-28 repo-rooted form, present
-    // in historical sidecars) names the same root-relative path — it is
-    // stripped, not rejected, so all eras replay under the one law.
+    // wrote the sidecar, so resolving again here would join the folder
+    // twice and mint `Soul/Note/Soul/Note/b.md` File IRIs.
+    // A leading `/` (the repo-rooted form, present in sidecars in
+    // history) names the same root-relative path — it is
+    // stripped, not rejected, so all of history replays under the one law.
     // Deterministic at every commit whether or not the target exists
     // (forward links are legal; dangling ones warn at save). `.md` is
     // appended when the target has no extension.
     //
-    // History note: this lane once dispatched two semantics on a
-    // repo.yml `link_semantics` stamp (the wikilink-era migration
-    // fence). The wikilink reader retired 2026-08-06; the fence itself
-    // retired with the one-law ruling. Old-era bare targets that were
-    // authored source-folder-relative re-derive as root-relative — the
-    // accepted data change that bought one law for all history.
+    // The one law applies to every sidecar line, whenever it was written:
+    // a bare target in history that was authored relative to its source
+    // folder derives as root-relative too (accepted per goodlux, so that
+    // there is one law for all history).
     match normalize_wikilink_path(object.trim_start_matches('/'), "") {
         Some(p) => {
             if graph == format!("<{}>", crate::git::graph_uri("now"))
@@ -1577,17 +1555,18 @@ fn emit_kit_line(
     out: &mut String,
 ) -> u32 {
     let ResolverContext { obj_props, prop_datatypes, kit_namespaces, prop_iris, domain_open_props, .. } = ctx;
-    // New dot notation: kit.class.property
+    // Dot notation: kit.class.property
 
     // Emit rdf:type from class segment (once per class).
     //
-    // B1 fix (Day 38): the graph path is the one users query, so a
-    // phantom type here is what makes `?m a soul:Memory` return 0.
+    // The graph path is the one users query, so a phantom type here
+    // (`a soul:memory`) would make `?m a soul:Memory` return 0.
     // `resolve_class_segment` folds a case slip onto the canonical
     // name (warning on the way) and otherwise hands back the class the
     // line names. It never withholds a type: a class the ontology has
     // not heard of is still the class this document was written under,
-    // and dropping its type is what erased retired classes wholesale.
+    // and dropping its type would erase every document of a class the
+    // ontology no longer declares.
     let canonical_class =
         crate::ontology::resolve_class_segment(kit_name, class_seg, relpath_str, warn);
     // The kit's namespace comes from its installed TTL declaration
@@ -1602,9 +1581,9 @@ fn emit_kit_line(
     // The line's subject: the Thing anchor when this line's class IS
     // the file's anchoring class; otherwise the File node (kit lines
     // with no Thing anchor — missing id, second class — fall back so
-    // no fact is dropped; the type lands on the same subject, which
-    // preserves today's queryability for the unmigrated corpus and
-    // relocates Thing-ward per file as ids get authored).
+    // no fact is dropped; the type lands on the same subject, so a
+    // document with no id stays queryable, and its facts move to the
+    // Thing once an id is authored).
     let line_subject: &str = match (&subjects.thing_uri, &subjects.thing_key) {
         (Some(t), Some((ak, ac))) if ak == kit_name && *ac == canonical_class => t,
         _ => &subjects.file_uri,
@@ -1623,20 +1602,21 @@ fn emit_kit_line(
     }
 
     // Property name passes through as-is (camelCase from ontology)
-    // Kit+class-qualified lookup (Rob-ruled 2026-07-21): the tables
+    // Kit+class-qualified lookup (per goodlux): the tables
     // key "{kit}/{Class}/{prop}", so THIS kit's and class's own
-    // declaration governs how the value is processed. The old
-    // bare-name lookup let any installed kit's same-named property
-    // rewrite the behavior (copia:source, a lineage ObjectProperty,
-    // was comma-splitting soul:source prose citations).
+    // declaration governs how the value is processed. A bare-name
+    // lookup would let any installed kit's same-named property
+    // rewrite the behavior (one kit's ObjectProperty `source` would
+    // comma-split another kit's prose `source` citations).
     let lookup_key = format!("{}/{}/{}", kit_name, canonical_class, prop_seg);
 
-    // kit-base 0.18 BOTH-SHAPES WINDOW (goodlux, 2026-09-16): the date
-    // universals were renamed createdDate/updatedDate. A document
-    // still on the old key lands on the NEW predicate when the class
-    // declares it. Save-time extraction prints the rename warning;
-    // this emitter replays history and stays quiet. Remove with the
-    // window (the release after kit-base 0.18 reaches every soul).
+    // kit-base 0.18 BOTH-SHAPES WINDOW (per goodlux): the date
+    // universals are named createdDate/updatedDate from kit-base 0.18.
+    // A document still on the old key lands on the NEW predicate when
+    // the class declares it. Save-time extraction prints the rename
+    // warning; this emitter replays history and stays quiet.
+    // TRANSITIONAL — remove with the window (once every repository is
+    // on kit-base 0.18 or later).
     let (prop_seg, lookup_key): (&str, String) = match prop_seg {
         "dateCreated" | "dateUpdated" if !prop_iris.contains_key(&lookup_key) => {
             let renamed = if prop_seg == "dateCreated" { "createdDate" } else { "updatedDate" };
@@ -1657,18 +1637,17 @@ fn emit_kit_line(
     // generated shapes — not from gluing this document's kit namespace
     // onto the key's property segment (#104).
     //
-    // The glue was correct only while every property a class carried
-    // was declared by that class's own kit. `git-lex:Thing` ended that:
-    // the ruled key `soul.Note.title` would have emitted
-    // `.../ontology/soul/title` for a property declared at
+    // The glue is correct only when every property a class carries
+    // is declared by that class's own kit. Properties inherited from
+    // `git-lex:Thing` are not: glued, the key `soul.Note.title` would
+    // emit `.../ontology/soul/title` for a property declared at
     // `.../ontology/git-lex/title` — a fact on an IRI no ontology
-    // declares, in every repo, breaking the one rule the rest of this
-    // pipeline exists to enforce.
+    // declares, in every repo.
     //
-    // Fallback to the old construction when no kit declares the key:
+    // Fallback to the glued construction when no kit declares the key:
     // those are precisely the undeclared keys the save-time warning
-    // already reports, and inventing a different IRI for them here
-    // would change what unmigrated corpora replay to.
+    // reports, and inventing a different IRI for them here
+    // would change what existing history replays to.
     let kit_predicate = prop_iris
         .get(&lookup_key)
         .map(|iri| format!("<{}>", iri))
@@ -1747,18 +1726,17 @@ fn emit_reference_values(
     // from the authoring kit — an inherited property authors
     // under the subclass's kit (`soul.Note.relatedToId`) while
     // its range is declared where the property lives (git-lex).
-    // The `{kit}/{prop}` key missed exactly those (#82's
-    // key-mismatch class; table re-keyed 2026-08-20).
+    // A `{kit}/{prop}` key would miss exactly those (#82).
     let range =
         ref_ranges.get(kit_predicate.trim_start_matches('<').trim_end_matches('>'));
-    // URL-aware split (review #26): a comma INSIDE a URL is part
+    // URL-aware split: a comma INSIDE a URL is part
     // of the value, not a list separator.
     let values = split_object_values(object);
     for val in &values {
         let val = val.as_str();
         if val.is_empty() { continue; }
-        // Range git-lex:Thing (Rob-ruled 2026-08-20): "any
-        // Thing, any class" — the bare-id derivation below
+        // Range git-lex:Thing (per goodlux): any
+        // Thing, any class — the bare-id derivation below
         // cannot apply (there is no one id-space), so the value
         // must be the full identifier form <namespace/Class/id>
         // and ONLY that form. The angle-bracket lane.
@@ -1815,11 +1793,11 @@ fn emit_reference_values(
             }
             continue;
         }
-        // No declared range: the legacy path/IRI resolver.
-        // But first, tr1p's 2026-08-18 finding: the documented
-        // identifier form minus its brackets is the attractive
-        // error, and the path lane swallows it silently. Note
-        // (not error) — resolution below is unchanged.
+        // No declared range: the path/IRI resolver.
+        // But first: the documented identifier form minus its
+        // brackets is an easy mistake, and the path lane accepts
+        // it silently. Note (not error) — the note does not
+        // change the resolution below.
         if warn
             && let Some(suggested) =
                 bare_kit_reference_suggestion(val, kit_namespaces, path_index)
@@ -1878,24 +1856,23 @@ fn teach_key_diagnostics(
     {
         let key = lookup_key;
         // Membership test against the DECLARED set — datatype-
-        // unconditional. Testing prop_datatypes here false-warned
-        // every xsd:string property in every kit (the shapes
-        // generator omits sh:datatype for strings): 412 bogus
-        // "not declared" warnings per save in W4R3Z alone
-        // (found 2026-08-01).
+        // unconditional. Testing prop_datatypes here would warn
+        // falsely about every xsd:string property in every kit (the
+        // shapes generator omits sh:datatype for strings):
+        // hundreds of false "not declared" warnings per save.
         // The whole block below is teaching, no emission — one
         // `warn` gate covers the wrong-class, deprecated-note,
         // and does-not-exist branches together.
         //
         // Deprecated check FIRST, before the declared test (#83):
-        // whether a deprecated prop still sits in the generated
-        // shapes depends on whether its CLASS survived (a class
-        // deprecated whole keeps its shape + props; a bare
-        // appendix prop lands on no shape) — so gating the note
-        // behind not-declared made the Texture family silently
-        // invisible while writtenFrom whispered. Deprecated
-        // whispers regardless of shapes state: one note, the
-        // line still saves, history replays.
+        // whether a deprecated prop sits in the generated
+        // shapes depends on whether its CLASS is still declared (a
+        // class deprecated whole keeps its shape + props; a
+        // deprecated prop with no class lands on no shape) — so
+        // gating the note behind not-declared would give the note
+        // for some deprecated keys and say nothing for others. A
+        // deprecated key gets its note regardless of shapes state:
+        // one note, the line still saves, history replays.
         if warn {
             if let Some(replaced) =
                 deprecated_props.get(&format!("{}/{}", kit_name, prop_seg))
@@ -1915,7 +1892,7 @@ fn teach_key_diagnostics(
             } else if !declared_props.contains(key)
                 && !obj_props.contains(key)
                 // #82: domain-open props are declared — telling
-                // the author otherwise was the false warning.
+                // the author otherwise would be a false warning.
                 && domain_open.is_none()
             {
             let kit_scope = format!("{}/", kit_name);
@@ -1964,20 +1941,19 @@ fn warn_unknown_key(
     let ResolverContext { obj_props, declared_props, deprecated_props, .. } = ctx;
     // The kit-qualified prefix CLAIMS ontology
     // vocabulary; a property the ontology has never
-    // heard of used to sail through silently — how
-    // months of junk keys (writtenFrom, soul.Note.
-    // title, …) accumulated invisibly (Rob-ruled
-    // 2026-07-29: warn at save). Bare keys (title:)
-    // stay free — the open fm: lane is one line up.
+    // heard of must not pass silently, or undeclared
+    // keys accumulate unseen (per goodlux: warn at
+    // save). Bare keys (title:) stay free — they go
+    // to the open fm: lane.
     //
     // did-you-mean: declared keys on THIS class that
-    // plausibly mean the same thing (the renamed-by-
-    // the-ontology case, e.g. kind → textureKind) —
-    // case-insensitive containment either way, 4+
-    // chars so single letters never match. (The
-    // deprecated-note lane moved ABOVE the declared
-    // test — #83 — so this branch only sees keys the
-    // ontology has truly never heard of.)
+    // plausibly mean the same thing (a key the
+    // ontology names differently, e.g. kind →
+    // textureKind) — case-insensitive containment
+    // either way, 4+ chars so single letters never
+    // match. (The deprecated-note check runs BEFORE
+    // the declared test — #83 — so this branch only
+    // sees keys the ontology has never declared.)
     let class_prefix =
         format!("{}/{}/", kit_name, class_for_msg);
     let prop_lower = prop_seg.to_lowercase();
@@ -2047,8 +2023,8 @@ fn emit_fm_line(subject: &str, object: &str, subjects: &FileSubjects, graph: &st
         } else {
             vec![object.trim()]
         };
-        // Pre-dot-notation-era keys (no current kit emits them;
-        // they exist only in old souls' history). Same law as
+        // Keys from before dot notation (no kit emits them;
+        // they exist only in history). Same law as
         // everywhere else: paths derive IRIs, anything else stays
         // a literal — no index lookup, no guessing.
         for val in values {
@@ -2073,12 +2049,10 @@ fn emit_fm_line(subject: &str, object: &str, subjects: &FileSubjects, graph: &st
     }
 }
 
-/// Build the slug→path and path indexes used for `[[wikilink]]` resolution.
-///
 /// Repo-relative paths of every walked document — used to warn on
-/// dangling links. (The slug index that used to live here — lowercase
-/// stem → path, collision-prone by construction — died with the
-/// bare-name resolution rule, Rob-ruled 2026-07-28.)
+/// dangling links. (There is no slug index: lowercase stem → path is
+/// collision-prone by construction, and bare names do not resolve, per
+/// goodlux.)
 pub fn build_path_index(
     root: &std::path::Path,
     files: &[PathBuf],
@@ -2095,16 +2069,16 @@ pub fn build_path_index(
 
 
 /// Load every installed kit ontology TTL (`.lex/ontology/**/*.ttl`, EXCLUDING
-/// `-shapes.ttl` SHACL files — Rob: shapes are validation, not vocabulary)
-/// into the self-describing ontology graph
+/// `-shapes.ttl` SHACL files — per goodlux, shapes are validation, not
+/// vocabulary) into the self-describing ontology graph
 /// `<https://repolex.ai/git-lex/NamedGraph/repo-ontology>` of `store`.
 ///
-/// Runs on EVERY sync (goodlux, 2026-11-10): kit-update, kit-add,
+/// Runs on EVERY sync (per goodlux): kit-update, kit-add,
 /// kit-remove and init only write the TTL files, and the next sync — run by
-/// gitlexd, the one process that holds the store — loads them. Before this,
-/// those commands opened the store themselves and failed on gitlexd's lock
-/// (#75), leaving the graph stale.
-/// The graph is cleared first, so a removed or retired term leaves with it.
+/// gitlexd, the one process that holds the store — loads them. If those
+/// commands opened the store themselves they would fail on gitlexd's lock
+/// (#75) and leave the graph stale.
+/// The graph is cleared first, so a term removed from a kit leaves with it.
 /// LOUD but not fatal on a broken TTL. Returns the number of files loaded.
 pub fn load_ontology_graph(store: &oxigraph::store::Store) -> usize {
     let Some(root) = find_git_root() else { return 0 };
@@ -2141,7 +2115,7 @@ pub fn load_ontology_graph(store: &oxigraph::store::Store) -> usize {
 mod tests {
     use super::*;
 
-    /// tr1p's 2026-08-18 finding, all five probe rows: the documented
+    /// Five probe values: the documented
     /// identifier form written WITHOUT brackets must be detected (it
     /// resolves to an address nothing describes), while the bracketed
     /// form and legitimate File-plane paths stay quiet.
@@ -2170,7 +2144,7 @@ mod tests {
             bare_kit_reference_suggestion("Copia/Place/probe-echo.md", &kits, &paths),
             Some("copia/Place/probe-echo".to_string())
         );
-        // ❌ bare lowercase kit form (the 104-value attractor).
+        // ❌ bare lowercase kit form (the most common mistake).
         assert_eq!(
             bare_kit_reference_suggestion("copia/Place/probe-bravo", &kits, &paths),
             Some("copia/Place/probe-bravo".to_string())
@@ -2200,7 +2174,7 @@ mod tests {
     #[test]
     fn emitter_follows_declared_kit_namespace() {
         let mut namespaces: HashMap<String, String> = HashMap::new();
-        // The flip case: soul declares the migrated (kit-less) namespace.
+        // soul declares a namespace with no `kit/` tier in it.
         namespaces.insert("soul".into(), "https://repolex.ai/ontology/soul/".into());
         let ctx = ResolverContext {
             files: Vec::new(),
@@ -2257,9 +2231,9 @@ mod tests {
         );
     }
 
-    /// Range git-lex:Thing = the angle-bracket lane (Rob-ruled 2026-08-20),
-    /// exercised through the INHERITED-property join that motivated the
-    /// IRI-keyed range table: `soul.Note.relatedToId` authors under soul,
+    /// Range git-lex:Thing = the angle-bracket lane (per goodlux),
+    /// exercised through the INHERITED-property join that the IRI-keyed
+    /// range table exists for: `soul.Note.relatedToId` authors under soul,
     /// the range is declared on the git-lex property — the lookup must go
     /// through the declared predicate IRI, and a concrete range must keep
     /// working through the same key.
@@ -2290,7 +2264,7 @@ mod tests {
     }
 
     /// Either root class as a range means "any Thing, by full address"
-    /// (goodlux, 2026-11-16: subtexture:Thing underpins git-lex:Thing).
+    /// (per goodlux: git-lex:Thing is a subclass of subtexture:Thing).
     #[test]
     fn both_root_classes_are_the_thing_range() {
         assert!(is_thing_root("https://repolex.ai/ontology/git-lex/Thing"));
@@ -2385,7 +2359,7 @@ mod tests {
         }
 
         // A concrete range still resolves the bare id through the same
-        // IRI-keyed table (Law 6 unchanged).
+        // IRI-keyed table (Law 6).
         let mut out_fk = String::new();
         let errs = emit_spo_line_nquads(
             "copia.Look.lookBeingId | hasValue | lux",
@@ -2476,8 +2450,7 @@ mod tests {
     }
 
     /// Law-6 id→IRI derivation: range class IRI + bare target id → the
-    /// Thing IRI in the range class's own application id-space. Pinned to
-    /// tr1p's staged copia shapes (train/re-anchor c4b325f).
+    /// Thing IRI in the range class's own application id-space.
     #[test]
     fn thing_iri_from_range_derives_target_id_space() {
         assert_eq!(
@@ -2547,7 +2520,7 @@ mod tests {
         assert!(s.thing_key.is_none());
     }
 
-    /// The universal-id value form (Rob-ruled 2026-08-21): full address in
+    /// The universal-id value form (per goodlux): full address in
     /// brackets, three segments minimum, identifier may carry slashes,
     /// URLs and bare stems reject with teaching.
     #[test]
@@ -2566,12 +2539,12 @@ mod tests {
         }
     }
 
-    /// Anchor priority (Rob-ruled 2026-08-21): the universal `.id` is the
+    /// Anchor priority (per goodlux): the universal `.id` is the
     /// identity authority — tried first, wins over the per-class field
     /// when both are present (the transition window's normal state); the
-    /// per-class convention still anchors alone (unmigrated corpus); a
-    /// malformed `.id` falls back instead of costing the file its
-    /// existing identity.
+    /// per-class convention anchors alone when there is no `.id`; a
+    /// malformed `.id` falls back instead of costing the file the
+    /// identity its per-class id gives it.
     #[test]
     fn universal_id_anchors_first_convention_is_fallback() {
         let mut declared = HashSet::new();
@@ -2591,7 +2564,7 @@ mod tests {
         );
         assert_eq!(s.thing_key, Some(("soul".to_string(), "Note".to_string())));
 
-        // Universal only — the end state after the one-swoop removal.
+        // Universal only — the state once the per-class lane is removed.
         let lines = vec![
             "soul.Note.id | hasValue | <soul/Note/solo>".to_string(),
         ];
@@ -2620,7 +2593,7 @@ mod tests {
         assert_eq!(s.thing_key, Some(("copia".to_string(), "Place".to_string())));
     }
 
-    /// Review #26: a comma INSIDE a URL is part of the value; a comma that
+    /// A comma INSIDE a URL is part of the value; a comma that
     /// starts a new URL splits. Non-URL values keep the plain comma split.
     #[test]
     fn split_object_values_is_url_aware() {
@@ -2661,8 +2634,8 @@ mod tests {
     }
 
     /// '%', '"', and '\' are legal in filenames but illegal (or
-    /// escape-significant) in IRIs — unencoded they made a file like
-    /// `100%.md` panic every sync (deep-review HIGH #3). '%' must be
+    /// escape-significant) in IRIs — unencoded, a file like
+    /// `100%.md` would panic every sync. '%' must be
     /// encoded FIRST so already-encoded output is never double-mangled.
     #[test]
     fn uri_encode_path_covers_iri_breaking_chars() {
@@ -2773,11 +2746,10 @@ pub fn id_key_matches(authored: &str, kit: &str, class: &str, id_prop: &str) -> 
 mod id_key_case_tolerance_tests {
     use super::id_key_matches;
 
-    /// @m4rq, 2026-08-27: `soul.journal.journalId` was promoted to class
-    /// Journal by the class resolver and then reported as HAVING NO ID here,
-    /// because the two halves compared the key differently. 8 of his 9
-    /// journals were identified by file path instead of identity, while the
-    /// class count looked perfectly healthy.
+    /// `soul.journal.journalId` is promoted to class Journal by the class
+    /// resolver. If this lookup compared the key exactly, the document would
+    /// be reported as HAVING NO ID and be identified by file path instead of
+    /// identity, while the class count looked perfectly healthy.
     #[test]
     fn miscased_class_segment_still_finds_the_id() {
         assert!(id_key_matches("soul.journal.journalId", "soul", "Journal", "journalId"));
@@ -2795,8 +2767,8 @@ mod id_key_case_tolerance_tests {
     }
 
     /// Tolerance stops at the class segment. Nothing upstream forgives a
-    /// miscased PROPERTY or a wrong kit, and widening it here would repeat the
-    /// original mistake in the other direction.
+    /// miscased PROPERTY or a wrong kit, and widening it here would make the
+    /// two halves disagree in the other direction.
     #[test]
     fn tolerance_does_not_leak_to_kit_or_property() {
         assert!(!id_key_matches("soul.Journal.journalid", "soul", "Journal", "journalId"));

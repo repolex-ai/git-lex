@@ -1,5 +1,4 @@
-//! `git lex query` — SPARQL over the working + history stores. Extracted
-//! from main.rs (#39, task #92).
+//! `git lex query` — SPARQL over the working + history stores.
 
 use std::time::Instant;
 use std::io::Cursor;
@@ -15,14 +14,14 @@ pub(crate) fn run_query(store: &Store, query: &str, store_type: &str, json: bool
     let prefixed = add_prefixes(query);
 
     // Shared parse/execute with the deliberate union-default-graph
-    // semantics (review #8): this surface explores the whole store. The
+    // semantics: this surface explores the whole store. The
     // parse-vs-eval error identity survives for the JSON error object.
     let root = git_lex::find_git_root();
     let results = match git_lex::eval_query_union_at(root.as_deref(), store, &prefixed) {
         Ok(r) => r,
         Err(git_lex::W3cQueryError::Parse(e)) => {
             // An unbound prefix gets a sentence instead of the parser's
-            // five-line unicode-class dump (@selkie, 2026-08-27). Everything
+            // five-line unicode-class dump. Everything
             // else still gets the raw message — a wrong explanation would be
             // worse than a noisy true one.
             let friendly = git_lex::explain_unbound_prefix(&prefixed, &e);
@@ -53,9 +52,9 @@ pub(crate) fn run_query(store: &Store, query: &str, store_type: &str, json: bool
     match results {
         oxigraph::sparql::QueryResults::Solutions(solutions) => {
             if json {
-                // W3C envelope through the ONE shared assembler (review
-                // #8) — the CLI's --json and the protocol endpoint emit
-                // the same shape by construction.
+                // W3C envelope through the ONE shared assembler — the
+                // CLI's --json and the protocol endpoint emit the same
+                // shape by construction.
                 match git_lex::solutions_to_w3c_json(solutions) {
                     Ok(out) => {
                         count = out["results"]["bindings"]
@@ -132,9 +131,9 @@ pub(crate) fn run_query(store: &Store, query: &str, store_type: &str, json: bool
                         println!("|{}", row_str);
                     }
                 } else {
-                    // (review #43: the old "run `git lex sync`" hint here
-                    // was unreachable — this command always queries the
-                    // live working-tree view — and wrong advice besides.)
+                    // No "run `git lex sync`" hint: this command always
+                    // queries the live working-tree view, so a sync would
+                    // change nothing.
                     println!("(No results found)");
                 }
             }
@@ -176,7 +175,7 @@ pub(crate) fn run_query(store: &Store, query: &str, store_type: &str, json: bool
 /// `Ok(Some(text))` is the query to run; `Ok(None)` means the argument is
 /// not a saved query's name and runs as SPARQL text; `Err` has already told
 /// the person what is wrong.
-/// The query text of a `.lex/query/` file, the earlier format: skip YAML
+/// The query text of a `.lex/query/` file: skip YAML
 /// frontmatter, then the first fenced block; a file with no fence is all
 /// query.
 #[cfg(test)]
@@ -192,22 +191,19 @@ pub(crate) fn cmd_direct(query: String, params: Vec<String>, json: bool) -> Outc
     if !params.is_empty() || query.trim_start().starts_with('<') {
         return Err(Failure::new("`git lex direct` runs SPARQL text. A stored query runs with `git lex query '<soul/Query/soul-kit-recent>'`."));
     }
-    // B2 FIX (w4r3z, Day 40): `query` now builds the "now" view from the WORKING
-    // TREE every time, so the documented `create → save → query` flow surfaces a
-    // doc's own frontmatter immediately — no `git lex sync` required first.
+    // The "now" view is built from the WORKING TREE every time, so the
+    // documented `create → save → query` flow surfaces a doc's own frontmatter
+    // immediately — no `git lex sync` required first.
     //
-    // The old code queried the persistent store first when it existed. But `save`
-    // writes .spo sidecars WITHOUT recompiling the store (only `sync` does that),
-    // so a fresh doc's facts were invisible until `sync` ran — the README's
-    // headline query returned 0. (The in-memory fallback also missed them: it read
-    // compiled .nq files, which `save` doesn't write either.)
+    // The persistent store cannot answer this: `save` writes .spo sidecars
+    // WITHOUT recompiling the store (only `sync` does that), so a fresh doc's
+    // facts would be invisible there until `sync` ran.
     //
-    // Fix: always extract the current working tree (git blobs + frontmatter) into a
-    // fresh in-memory store. generate_frontmatter_nquads() reads the live .md files
-    // directly — so this reflects exactly what's on disk now. The persistent store
-    // remains a SYNC artifact (the one graph of history plus the graphs sync
-    // regenerates each run; the sync/<sha> family is retired); the "now" view is always
-    // derived fresh here, trading a little speed for a correct, surprise-free flow.
+    // So the current working tree (git blobs + frontmatter) is always extracted
+    // into a fresh in-memory store. generate_frontmatter_nquads() reads the live
+    // .md files directly, so this reflects exactly what is on disk. The
+    // persistent store is a SYNC artifact; the "now" view is derived fresh here,
+    // trading a little speed for a correct, surprise-free flow.
     let start = Instant::now();
     let store = Store::new().expect("failed to create in-memory store");
 
@@ -219,8 +215,8 @@ pub(crate) fn cmd_direct(query: String, params: Vec<String>, json: bool) -> Outc
 
     // The live "now" graph: extract frontmatter + markdown links straight
     // from the working-tree .md files (this is what `save` would extract,
-    // computed fresh). write_sidecars is OFF — query is a READ command; it
-    // used to rewrite the .spo sidecars as a side effect, dirtying the tree
+    // computed fresh). write_sidecars is OFF — query is a READ command, and
+    // rewriting the .spo sidecars as a side effect would dirty the tree
     // from a question.
     let walk = generate_frontmatter_nquads(git_lex::nquad::NowWalkOpts {
         write_sidecars: false,
@@ -309,7 +305,8 @@ pub(crate) fn cmd_history_query(query: String, json: bool) -> Outcome {
     run_query(&store, &query, "history", json)
 }
 
-/// The graphs sync once built and no longer does, as a query names them.
+/// The history graph and git's graphs, as a query names them. Sync does not
+/// build them, so the soul's store holds none of them.
 const HISTORY_GRAPH_NAMES: [&str; 5] =
     ["LexHistoryGraph", "NamedGraph/commits", "NamedGraph/refs", "NamedGraph/repo>", "NamedGraph/filetree"];
 

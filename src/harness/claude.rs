@@ -35,9 +35,8 @@ use git_lex::kit::read_repo_yml_fields;
 /// Returns the first match (e.g., Soul/Skill/).
 /// Sub-step failures recorded during this process's harness sync.
 ///
-/// @w3bl0rd, twice, and he is right: `git lex save` printed four skill-sync
-/// failures and then "Saved" as its LAST line, every save, for four months.
-/// Nobody reads a warning that sits above a success message. The failures are
+/// Sync failures print before `git lex save` prints "Saved" as its LAST
+/// line, and nobody reads a warning that sits above a success message. The failures are
 /// advisory — the commit is real and refusing it would be worse — but the last
 /// thing on screen must not be an unqualified success when part of the
 /// operation did not happen.
@@ -58,7 +57,7 @@ pub(crate) fn harness_failure_count() -> usize {
 /// repository: `<class>/` at the root, then `<Folder>/<class>/` for every
 /// top-level folder in name order (`Copia/Skill/`, `Soul/Skill/`). Every
 /// kit keeps its classes under its own folder, and all of them deploy into
-/// the harness's one flat list (goodlux, 2026-11-22).
+/// the harness's one flat list (per goodlux).
 ///
 /// `files` is each name held by exactly one file; `clashes` is each name
 /// held by more than one. None when no such folder exists at all, which is
@@ -124,8 +123,8 @@ pub(super) fn class_key(line: &str, class_name: &str, property: &str) -> Option<
 /// One of a skill's frontmatter values. The property is read under its name
 /// on `git-lex:Skill` (`description`, `invocability`, `allowedTools`,
 /// `argumentHint`) first, and under the older `skill`-prefixed name a file
-/// may still carry when the first is absent (goodlux, 2026-11-22: the
-/// prefix is dropped; files written before that keep working).
+/// may still carry when the first is absent, so a file written with the
+/// prefixed names keeps working (per goodlux).
 pub(super) fn skill_value(frontmatter: &str, name: &str, older_name: &str) -> Option<String> {
     let under = |property: &str| frontmatter.lines().find_map(|line| class_key(line.trim(), "Skill", property));
     under(name).or_else(|| under(older_name))
@@ -153,12 +152,12 @@ pub fn sync_all(root: &Path) {
 /// with Claude Code frontmatter derived from soul frontmatter.
 /// Scans all top-level directories for a Skill/ subfolder.
 ///
-/// After syncing, PRUNES deployed skill dirs whose source is gone (selkie's
-/// 2026-08-22 find: the sync wrote but never removed, so deleted skills
-/// stayed deployed — and invocable — forever). The prune arms ONLY when a
-/// Skill/ source dir exists: a repo without one (skills authored directly
-/// in .claude/skills/, the pre-Skill-class era) has no source of truth to
-/// converge to, and its deployed skills are not orphans.
+/// After syncing, PRUNES deployed skill dirs whose source is gone: a sync
+/// that writes but never removes would leave deleted skills deployed — and
+/// invocable — forever. The prune arms ONLY when a Skill/ source dir
+/// exists: a repo without one (skills authored directly in
+/// .claude/skills/) has no source of truth to converge to, and its
+/// deployed skills are not orphans.
 fn sync_skills(root: &Path) {
     let target_dir = root.join(".claude").join("skills");
 
@@ -193,9 +192,9 @@ fn sync_skills(root: &Path) {
         let claude_content = transform_skill(&content, name);
 
         let dest_dir = target_dir.join(name);
-        // The real diagnosis usually dies HERE. `.ok()` swallowed it, so the
-        // only thing the user ever saw was fs::write's downstream "No such
-        // file or directory" — which names the skill and hides the cause.
+        // The real diagnosis is usually HERE. If this error were discarded,
+        // the user would see only fs::write's downstream "No such file or
+        // directory", which names the skill and hides the cause.
         if let Err(e) = fs::create_dir_all(&dest_dir) {
             eprintln!("harness: cannot create {}: {}", dest_dir.display(), e);
             failed += 1;
@@ -212,15 +211,13 @@ fn sync_skills(root: &Path) {
     }
 
     // ALWAYS report when anything failed — including, especially, when
-    // EVERYTHING failed. The old `if synced > 0` printed nothing in exactly
-    // that case, so a total wipeout was quieter than a partial one, and save
-    // went on to print "Saved" as its last word.
+    // EVERYTHING failed. Reporting only when `synced > 0` would print nothing
+    // in exactly that case, so a total failure would be quieter than a
+    // partial one, and save would go on to print "Saved" as its last word.
     //
-    // @w3bl0rd, 2026-08-27: every soul skill in his repo was unavailable to
-    // Claude Code since April, and the diagnostic printed on EVERY save the
-    // whole time — four failure lines one line above a success message.
-    // Nobody reads a warning that sits above "Saved". A count does read:
-    // "synced 0 of 4" is a problem, four separate lines are noise.
+    // The per-file failure lines sit above save's success message, where
+    // nobody reads them. A count does read: "synced 0 of 4" is a problem,
+    // four separate lines are noise.
     let total = synced + failed;
     if failed > 0 {
         eprintln!(
@@ -255,9 +252,8 @@ fn sync_skills(root: &Path) {
 ///
 /// Prunes like the skills lane, under the same arming rule: no Subagent/
 /// source dir → no prune. That rule is load-bearing here — a repo that
-/// retired the Subagent class and keeps `.claude/agents/*.md` as the single
-/// home (W4R3Z's researcher.md, Day-55 ruling) never enters this function's
-/// prune at all.
+/// has no Subagent class and keeps `.claude/agents/*.md` as the single
+/// home never enters this function's prune at all.
 fn sync_subagents(root: &Path) {
     let target_dir = root.join(".claude").join("agents");
 
@@ -288,9 +284,8 @@ fn sync_subagents(root: &Path) {
 
         let claude_content = transform_subagent(&content, name);
 
-        // Same two silent discards the skill lane had, same cure — fixing one
-        // instance of a pattern and leaving its twin is how the pattern comes
-        // back wearing a different name.
+        // As in the skill lane: report both failures here instead of
+        // discarding them.
         if let Err(e) = fs::create_dir_all(&target_dir) {
             eprintln!("harness: cannot create {}: {}", target_dir.display(), e);
             failed += 1;
@@ -388,8 +383,8 @@ pub(super) fn fully_tracked(root: &Path, path: &Path) -> bool {
     tracked && !untracked
 }
 
-/// Remove deployed skill dirs whose source is gone (the sync wrote but
-/// never pruned — deleted skills stayed deployed and invocable forever).
+/// Remove deployed skill dirs whose source is gone (without this, deleted
+/// skills would stay deployed and invocable forever).
 /// A deployed dir survives when its name is source-backed OR shipped by an
 /// installed kit's harness tree. Orphans are removed only when git fully
 /// tracks them (recoverable — the bytes live in history); anything with
@@ -500,7 +495,7 @@ fn transform_skill(content: &str, name: &str) -> String {
     }
     // The cue goes to the harness with the description: the harness offers
     // a skill from its description alone, and the cue is the line written to
-    // say when the skill is wanted (goodlux, 2026-11-22).
+    // say when the skill is wanted (per goodlux).
     description = with_cue(description, skill_value(&soul_fm, "cue", "cue"));
     if let Some(val) = skill_value(&soul_fm, "invocability", "skillInvocability") {
         invocability = val;
@@ -575,7 +570,7 @@ fn transform_subagent(content: &str, name: &str) -> String {
 
 /// Read the agent identity from the settings.json env block this module
 /// WRITES (setup_substrate_claude). Reader and writer of the env schema
-/// live in one file (review #38) — which file, which keys — so the schema
+/// live in one file — which file, which keys — so the schema
 /// cannot drift across a module boundary; resolve_agent_identity calls
 /// this as its last-fallback tier 3.
 pub(crate) fn read_identity_env(root: &Path) -> Option<(String, String)> {
@@ -592,9 +587,9 @@ pub(crate) fn read_identity_env(root: &Path) -> Option<(String, String)> {
 }
 
 /// Split YAML frontmatter from body — thin adapter over the crate-wide
-/// fence parser (git_lex::split_frontmatter, review #9). The old local
-/// scanner rejected CRLF openers, so a CRLF Skill/Subagent doc silently
-/// lost all its soul.* keys and dumped the raw `---` block into the
+/// fence parser (git_lex::split_frontmatter), which accepts CRLF openers.
+/// A scanner that rejected them would make a CRLF Skill/Subagent doc
+/// silently lose all its soul.* keys and dump the raw `---` block into the
 /// generated .claude/ file body. This module's callers want owned strings
 /// and an empty string for "no frontmatter".
 fn split_frontmatter(content: &str) -> (String, String) {
@@ -604,17 +599,17 @@ fn split_frontmatter(content: &str) -> (String, String) {
 
 /// Extract a value from a YAML frontmatter line like `key: "value"` or `key: value`.
 /// The canonical set of Claude Code hook event names, per the docs
-/// (https://code.claude.com/docs/en/hooks.md, verified Day 48). A hook file's
+/// (https://code.claude.com/docs/en/hooks.md). A hook file's
 /// event is the segment of its filename BEFORE the first '-' (or the whole stem if
 /// there is no '-'), and it MUST be one of these or kit-update hard-errors — a
-/// filename that strips to a non-event silently never fires (the R11 ghost). CC
+/// filename that strips to a non-event silently never fires. CC
 /// events are CamelCase with no internal hyphen, which is what makes "split on
 /// first '-'" unambiguous forever (see hook_event_for).
 ///
 /// This is the FULL documented set, not just the events we currently ship — a kit
 /// shipping a legitimate `PostCompact-*.sh` or `PreToolUse-*.sh` must register, not
-/// be rejected. Rejecting a real event would be a worse failure than the ghost we
-/// fix. Keep in sync with the docs if CC adds events.
+/// be rejected. Rejecting a real event would be a worse failure than a hook that
+/// never fires. Keep in sync with the docs if CC adds events.
 const CC_HOOK_EVENTS: &[&str] = &[
     "SessionStart",
     "Setup",
@@ -664,8 +659,8 @@ const CC_HOOK_EVENTS: &[&str] = &[
 ///   Ok(Some(event))  — a real CC event; register under it.
 ///   Ok(None)         — not a `.sh` file, or a dotfile; skip silently.
 ///   Err(msg)         — a `.sh` hook whose leading segment is NOT a CC event. The
-///                      caller HARD-ERRORS with this message (prefer-the-crash: a
-///                      misnamed hook that never fires is the R11 silent failure).
+///                      caller HARD-ERRORS with this message: a misnamed hook
+///                      that never fires would otherwise fail silently.
 fn hook_event_for(filename: &str) -> Result<Option<&'static str>, String> {
     let Some(stem) = filename.strip_suffix(".sh") else {
         return Ok(None); // not a hook script
@@ -767,7 +762,7 @@ pub(crate) fn setup_substrate_claude(root: &std::path::Path, agent_name: &str) -
     env.insert("GIT_COMMITTER_NAME".to_string(), serde_json::json!(agent_name));
     env.insert("GIT_COMMITTER_EMAIL".to_string(), serde_json::json!(email));
 
-    // Auto-memory home (Rob-ruled 2026-08-02): Claude Code's auto-memory
+    // Auto-memory home (per goodlux): Claude Code's auto-memory
     // lives IN the soul repo — `Harness/Memory/`, committed, visible to
     // git-lex as Files with full history — instead of the harness-default
     // `~/.claude/projects/<cwd-slug>/memory/`. Soul repos only (the soul
@@ -788,10 +783,10 @@ pub(crate) fn setup_substrate_claude(root: &std::path::Path, agent_name: &str) -
     // + UserPromptSubmit-pool-share.sh) — CC merges the registered entries.
     //
     // First RECONCILE: prune any git-lex-managed registration whose target .sh no
-    // longer exists (task #90 orphan reap — a renamed/removed hook must not leave a
-    // ghost). Then register the current files. A file whose leading segment is not a
-    // real CC event is a HARD ERROR (prefer-the-crash: a hook that would never fire
-    // is the R11 silent failure).
+    // longer exists (a renamed/removed hook must not leave a registration
+    // behind). Then register the current files. A file whose leading segment is not a
+    // real CC event is a HARD ERROR: a hook that would never fire must not fail
+    // silently.
     let hooks_dir = root.join(".claude").join("hooks");
     reap_orphan_hook_registrations(&mut settings, &hooks_dir);
     if let Ok(entries) = fs::read_dir(&hooks_dir) {
@@ -815,10 +810,9 @@ pub(crate) fn setup_substrate_claude(root: &std::path::Path, agent_name: &str) -
     }
 
     let json_str = serde_json::to_string_pretty(&settings).unwrap();
-    // A swallowed failure here is the worst well-dressed-dead in the crate:
-    // this write is what makes commits attribute correctly and hooks FIRE.
-    // Printing success over a failed write left an installed-LOOKING repo
-    // with a dead hook layer (the #67 disease, at the writer itself).
+    // This write is what makes commits attribute correctly and hooks FIRE.
+    // Printing success over a failed write would leave an installed-LOOKING
+    // repo with a dead hook layer (#67), so a failure here is an error.
     match fs::write(&settings_path, json_str + "\n") {
         Ok(()) => {
             println!("Claude Code: identity and hooks written to .claude/settings.json");
@@ -832,8 +826,8 @@ pub(crate) fn setup_substrate_claude(root: &std::path::Path, agent_name: &str) -
         }
     }
 
-    // Older git-lex versions wrote the agent's git author env into
-    // .claude/settings.local.json (gitignored); it moved to committed
+    // A repo set up by an older git-lex may carry the agent's git author env
+    // in .claude/settings.local.json (gitignored); its home is committed
     // settings.json (souls are portable). Claude Code loads local AFTER
     // project, so a leftover GIT_* env block silently outvotes the file we
     // just wrote and saves attribute to the wrong author. Warn ONLY on an
@@ -841,9 +835,9 @@ pub(crate) fn setup_substrate_claude(root: &std::path::Path, agent_name: &str) -
     // just written. settings.local.json itself is a healthy, live file
     // (Claude Code keeps permission grants there; `soul.disabledHooks`
     // lives there by design), and a local block that agrees with the
-    // committed one changes nothing, so neither is a finding. A warning
-    // someone sees fifty times on a healthy repo teaches them to ignore
-    // warnings (Rob, 2026-08-22 — the old exists-check did exactly that).
+    // committed one changes nothing, so neither is a finding. Warning
+    // whenever the file merely exists would fire on every healthy repo and
+    // teach people to ignore warnings.
     let local_path = root.join(".claude").join("settings.local.json");
     if let Ok(txt) = fs::read_to_string(&local_path) {
         let conflicts = local_settings_identity_conflicts(&txt, agent_name, &email);
@@ -932,10 +926,10 @@ fn managed_hook_basename(command: &str) -> Option<&str> {
 }
 
 /// Reconcile git-lex-managed hook registrations against the files actually on disk
-/// (task #90 orphan reap). Removes any registration WE emitted whose target
-/// `.claude/hooks/<name>.sh` no longer exists — this is what kills the
-/// `Stop-copia-moment` ghost when a hook is renamed/removed, and makes a kit
-/// renaming a hook Just Work on the next update. Hand-authored hook entries (any
+/// Removes any registration WE emitted whose target
+/// `.claude/hooks/<name>.sh` no longer exists — this is what clears the
+/// stale registration when a hook is renamed/removed, so a kit
+/// renaming a hook works on the next update. Hand-authored hook entries (any
 /// command not matching our exact emit shape) are NEVER touched. Empty event
 /// arrays left behind are removed so settings.json stays clean.
 fn reap_orphan_hook_registrations(settings: &mut serde_json::Value, hooks_dir: &std::path::Path) {
@@ -1008,7 +1002,7 @@ fn register_hook_in_settings(settings: &mut serde_json::Value, event: &str, comm
         .filter(|h| h.get("command").and_then(|c| c.as_str()) == Some(command))
     {
         already = true;
-        // An entry written before the limit existed gets it now. A limit
+        // An entry registered without a limit gets one. A limit
         // someone set by hand is theirs and stays.
         if let (Some(secs), Some(obj)) = (limit, registered.as_object_mut()) {
             obj.entry("timeout").or_insert_with(|| serde_json::json!(secs));
@@ -1096,11 +1090,10 @@ mod hook_registration_tests {
 
     #[test]
     fn r11_ghost_is_now_a_hard_error() {
-        // The historical R11 failure: this filename used to strip to the fake event
-        // "UserPromptSubmit-copia-moment" and silently never fire. Now it PARSES
-        // (leading segment IS a real event) — this is the fix, it registers under
-        // UserPromptSubmit. Proven by namespaced_filename_parses_to_leading_event;
-        // here we assert the genuinely-bad case errors loud.
+        // A namespaced filename PARSES (its leading segment IS a real event) and
+        // registers under that event, rather than being taken whole as a fake
+        // event that never fires; namespaced_filename_parses_to_leading_event
+        // proves that. Here we assert the genuinely-bad case errors loud.
         let err = hook_event_for("Uzerprompt-foo.sh");
         assert!(err.is_err(), "a non-CC leading segment must hard-error");
         let msg = err.unwrap_err();
@@ -1129,8 +1122,8 @@ mod hook_registration_tests {
         // duplicated verbatim into every hook script rather than sourced from a shared
         // `hook-common.sh` / `_hook-guard.sh`. The reason is mechanical, and this test
         // pins it: any `.sh` in `.claude/hooks/` whose leading segment is not a CC event
-        // is a HARD ERROR here (it would register a hook that never fires — the R11 silent
-        // failure), and is also reaped as a non-kit file. A sourced library can't live in
+        // is a HARD ERROR here (it would register a hook that silently never fires),
+        // and is also reaped as a non-kit file. A sourced library can't live in
         // that dir. So the guard is inlined; do not "DRY it up" into a shared script — that
         // would crash every kit-update. If you ever DO want a shared lib, it must live
         // OUTSIDE .claude/hooks/ and both hook_event_for AND the reaper must learn to skip it.
@@ -1184,7 +1177,7 @@ mod hook_registration_tests {
         let tmp = std::env::temp_dir().join(format!("glx_reap_test_{}", std::process::id()));
         let hooks_dir = tmp.join(".claude").join("hooks");
         fs::create_dir_all(&hooks_dir).unwrap();
-        // Only Stop.sh exists on disk; the copia-moment one is "removed".
+        // Only Stop.sh exists on disk; the other registered hook is "removed".
         fs::write(hooks_dir.join("Stop.sh"), "#!/bin/bash\n").unwrap();
 
         let mut settings = serde_json::json!({
@@ -1311,7 +1304,7 @@ mod hook_registration_tests {
         register_hook_in_settings(&mut s, "SessionEnd", "c").unwrap();
         assert_eq!(s["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 30);
 
-        // An entry from before the limit existed gains it, and is not doubled.
+        // An entry registered without a limit gains it, and is not doubled.
         let mut s = serde_json::json!({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "c"}]}]}});
         register_hook_in_settings(&mut s, "SessionEnd", "c").unwrap();
         assert_eq!(s["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
@@ -1449,8 +1442,8 @@ mod prune_tests {
     }
 
     /// The arming rule: no Skill/ source dir → no prune, ever. A repo whose
-    /// skills live only in .claude/skills/ (the pre-Skill-class era, e.g.
-    /// W4R3Z's own) has no source of truth to converge to.
+    /// skills live only in .claude/skills/ has no source of truth to
+    /// converge to.
     #[test]
     fn no_source_dir_means_no_prune() {
         let root = git_repo("noskilldir");
@@ -1495,7 +1488,7 @@ mod prune_tests {
 mod local_settings_warning_tests {
     use super::*;
 
-    /// The false-positive Selkie hit (2026-08-22): a healthy local settings
+    /// A healthy local settings
     /// file — permissions, hook opt-outs, a non-git env var, even a GIT_*
     /// block that AGREES with the committed identity — must never warn. A
     /// warning seen fifty times on a healthy repo teaches people to ignore

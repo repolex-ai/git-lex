@@ -8,8 +8,6 @@
 //!   → sh:nodeKind sh:IRI, owl:Restriction minCard → sh:minCount).
 //! - `build_shacl_shapes` writes the generated shapes to
 //!   `.lex/ontology/{short}/{short}-shapes.ttl`.
-//!
-//! Peeled out of `main.rs` during modularization. No behavior changes.
 
 use oxigraph::model::Term;
 use std::collections::{HashMap, HashSet};
@@ -114,7 +112,8 @@ pub(crate) fn parse_shacl_hints(shapes_ttl: &str, short: &str) -> HashMap<String
             // sh:path, so its key here is the bracketed IRI — but the template
             // emitter looks properties up as `{thisKitPrefix}:{localName}`,
             // because that is what the author's frontmatter key resolves to
-            // (Rob's own-class ruling: soul.Note.title, not git-lex.Thing.title).
+            // (a field belongs to the document's own class: soul.Note.title,
+            // not git-lex.Thing.title; per goodlux).
             // Index it under BOTH so an inherited field keeps its type hint
             // instead of silently rendering blank (#104).
             //
@@ -211,8 +210,7 @@ fn ancestor_chain(store: &oxigraph::store::Store, class_iri: &str) -> Vec<String
 /// The template is the surface people copy when creating a document, often
 /// without reading the ontology at all — so calling a boolean "str" teaches
 /// the wrong type on exactly the fields where getting it wrong is easiest
-/// (#100, tr1p's copia specimen: `lookAnatomyReject: # optional, str` for a
-/// hard boolean gate). Unknown types fall back to their own local name rather
+/// (#100: a hard boolean gate hinted as `# optional, str`). Unknown types fall back to their own local name rather
 /// than to "str": naming a type we don't have a friendly word for is honest;
 /// calling it a string is not.
 fn friendly_datatype(datatype_iri: &str) -> Option<String> {
@@ -306,8 +304,8 @@ pub(crate) const REFERENCE_SHAPE: &str = "urn:git-lex:a-reference-to:";
 
 /// Give every qualified property rule a name that ends in the class it counts
 /// (`urn:git-lex:a-reference-to:Outfit:rule-3`). A validator reports a failed
-/// qualified count by the PROPERTY rule's id; a blank node there told nobody
-/// whether the Place or the Outfit was missing (th34, 2026-11-28). The rule's
+/// qualified count by the PROPERTY rule's id; a blank node there tells nobody
+/// whether the Place or the Outfit is missing. The rule's
 /// body moves to the end of the file under that name; nothing else changes.
 fn name_qualified_rules(shacl: &mut String) {
     let open = "    sh:property [\n";
@@ -542,13 +540,13 @@ fn query_qualified(store: &oxigraph::store::Store) -> Vec<QualRestriction> {
     // Query 4b: QUALIFIED cardinality — "at least/exactly N of this property's
     // values are of class K". Standard OWL 2 (owl:onClass +
     // owl:minQualifiedCardinality / owl:qualifiedCardinality), sitting on the
-    // same owl:Restriction node Query 4 already walks. Rob's build order via
-    // @tr1p, 2026-08-27: it replaces the relatedTo{Class}Id twins, every one of
-    // which had rdfs:range git-lex:Thing and therefore never constrained type
-    // at all — the class lived only in the property NAME.
+    // same owl:Restriction node Query 4 already walks. This is how a kit
+    // constrains the CLASS of a reference: a per-class property such as
+    // relatedTo{Class}Id with rdfs:range git-lex:Thing constrains no type at
+    // all, because the class lives only in the property NAME.
     //
-    // ROB'S DEFAULT, encoded here rather than special-cased: NO RESTRICTION =
-    // NO ENFORCEMENT. A class that declares nothing about relatedToId gets no
+    // THE DEFAULT (per goodlux), encoded here rather than special-cased: NO
+    // RESTRICTION = NO ENFORCEMENT. A class that declares nothing about relatedToId gets no
     // shape emitted for it and anything may go in. Silence in the ontology is
     // permission, not prohibition.
     let mut qualified: Vec<QualRestriction> = Vec::new();
@@ -593,11 +591,11 @@ fn query_bounded_datatypes(store: &oxigraph::store::Store) -> HashMap<String, Bo
     // Query 5: Find BOUNDED custom datatypes — `rdfs:Datatype` declared with
     // `owl:onDatatype` (the base type) plus `owl:withRestrictions` (an RDF list
     // of facet nodes, e.g. `[ xsd:minInclusive 1 ]`). This is the formally
-    // correct way to declare "an integer between 1 and 5", and before this
-    // query such a range produced NO constraint at all — not even the base
-    // datatype — because the emitter only recognized bare xsd types. Declaring
-    // the MORE precise type therefore left the data LESS protected than plain
-    // xsd:integer, silently (tr1p, copia LookScoreValue, 2026-08-11).
+    // correct way to declare "an integer between 1 and 5". Without this
+    // query such a range would produce NO constraint at all — not even the
+    // base datatype — because the emitter otherwise recognizes only bare xsd
+    // types. Declaring the MORE precise type would then leave the data LESS
+    // protected than plain xsd:integer, silently.
     let mut bounded_datatypes: HashMap<String, BoundedDatatype> = HashMap::new();
     {
         let q = "PREFIX owl: <http://www.w3.org/2002/07/owl#>
@@ -649,12 +647,11 @@ fn query_equivalents(store: &oxigraph::store::Store) -> HashMap<String, Vec<Stri
     //
     // subtexture.ttl requires exactly one subtexture:id on every Thing and
     // bridges git-lex:id to it; pan.ttl declares pan:id equivalent to both and
-    // writes pan:id (goodlux, 2026-09-17: Pan writes pan: everywhere). Until
-    // now the generator matched owl:onProperty LITERALLY, so a node carrying
-    // the equivalent spelling failed the inherited "exactly one id" rule, and
-    // kit authors worked around the tool by copying every restriction under
-    // the parent's spelling (pan.ttl 0.3.6 changelog records it). The
-    // workaround belongs nowhere; the tool follows the bridge.
+    // writes pan:id (a kit writes its own spelling everywhere, per goodlux).
+    // Matching owl:onProperty LITERALLY would make a node carrying the
+    // equivalent spelling fail the inherited "exactly one id" rule, and kit
+    // authors would have to copy every restriction under the parent's
+    // spelling. The generator follows the bridge instead.
     //
     // The closure is symmetric and transitive and may be declared in ANY
     // loaded vocabulary (the store holds every installed kit's ontology).
@@ -753,15 +750,10 @@ fn write_class_shape(
     shacl.push_str(&format!("    sh:targetClass {}:{}", sp.prefix_name, class_name));
 
     // Properties of this class AND of every class it inherits from
-    // (#104). This used to be an exact IRI match on the domain, so a
-    // property declared on a parent reached no child at all.
-    //
-    // Not theoretical and not new: copia:Group is an abstract parent
-    // declaring groupTitle, groupDepictedBy and fromNocturneId, and its
-    // subclasses copia:Set and copia:Sequence received none of them —
-    // shipped, unnoticed only because nobody authors a Group. The
-    // git-lex:Thing properties are simply the first case where it had to
-    // work.
+    // (#104). An exact IRI match on the domain would let a property
+    // declared on a parent reach no child at all: an abstract parent class
+    // that declares shared properties would give its subclasses none of
+    // them, and the git-lex:Thing properties would reach no kit class.
     //
     // Own properties first, then inherited, so the generated shape reads
     // in the order the author thinks in. A child re-declaring a parent's
@@ -798,7 +790,7 @@ fn write_class_shape(
     }
 
     for (i, prop) in class_props.iter().enumerate() {
-        // The class no longer necessarily ends at the last PROPERTY —
+        // The class does not necessarily end at the last PROPERTY —
         // qualified blocks may follow it.
         let is_last = i == class_props.len() - 1 && class_quals.is_empty();
         write_property_shape(shacl, class_iri, prop, is_last, &ancestors, f, sp);
@@ -822,11 +814,11 @@ fn write_class_shape(
     // strictly better — it checks what a thing IS rather than what its
     // name looks like — and needs no ontology change.
     //
-    // LOAD-BEARING DEPENDENCY (@tr1p's words, kept deliberately): this
-    // reads the CLASS OUT OF THE IRI PATH, sound only because instance
-    // IRIs are <namespace/Class/id> by the naming law Rob ruled
-    // 2026-07-16. It does NOT resolve the target node. If that law ever
-    // softens, this check silently weakens and nothing here will say so.
+    // LOAD-BEARING DEPENDENCY: this reads the CLASS OUT OF THE IRI PATH,
+    // sound only because instance IRIs are <namespace/Class/id> by the
+    // naming law (per goodlux). It does NOT resolve the target node. If
+    // that law ever softens, this check silently weakens and nothing here
+    // will say so.
     for (i, qr) in class_quals.iter().enumerate() {
         let is_last = i == class_quals.len() - 1;
         write_qualified_shape(shacl, class_iri, qr, is_last, sp);
@@ -1001,11 +993,8 @@ fn write_qualified_shape(
     let on_local = local_name(&qr.on_class);
     shacl.push_str(" ;\n    sh:property [\n");
     shacl.push_str(&sp.path_line(&qr.prop_iri));
-    // NO sh:nodeKind here — and CORRECTING WHAT I FIRST WROTE HERE,
-    // which was wrong and which I had already told @tr1p (2026-08-27).
-    //
-    // I claimed the baseline nodeKind shape closes the broken-reference
-    // hole. It does not, and for relatedToId it cannot, because NO
+    // NO sh:nodeKind here. The baseline nodeKind shape does not close the
+    // broken-reference hole, and for relatedToId it cannot, because NO
     // VALUE OF relatedToId CAN EVER BE A LITERAL. Measured, both ways:
     //
     //   path form   `Soul/Note/x.md`        -> REFUSED outright ("has no
@@ -1020,20 +1009,18 @@ fn write_qualified_shape(
     // is therefore a check that cannot fail: real, and vacuous. What is
     // missing from a dangling reference is the REFERENT, not the form.
     //
-    // KNOWN GAP, measured by @nug3 and @tr1p and confirmed here: a
-    // dangling <copia/Place/typo> still matches "/Place/" and still
-    // SATISFIES a qualified restriction. Until existence checking
-    // exists, these shapes guarantee the SHAPE of a reference list, not
-    // that the things in it are real. Pinned by
-    // `dangling_reference_satisfies_a_qualified_shape` so the gap lives
-    // in the test suite rather than in a chat log.
+    // KNOWN GAP, measured: a dangling <kit/Place/typo> still matches
+    // "/Place/" and still SATISFIES a qualified restriction. Until
+    // existence checking exists, these shapes guarantee the SHAPE of a
+    // reference list, not that the things in it are real. Pinned by
+    // `dangling_reference_satisfies_a_qualified_shape`.
     //
     // Existence checking cannot run at the save gate today for the same
     // reason sh:class cannot: the graph holds one document. It arrives
     // with the same flip.
     // The inner shape has a NAME, not a blank node: a validator reports the
-    // shape a qualified count failed against, and `_:a0359a2...` told nobody
-    // whether the Place or the Outfit was missing (th34, 2026-11-28). The
+    // shape a qualified count failed against, and a blank node id tells
+    // nobody whether the Place or the Outfit is missing. The
     // named shapes are defined once at the end of the file.
     shacl.push_str(&format!("        sh:qualifiedValueShape <{}{}> ;\n", REFERENCE_SHAPE, on_local));
     shacl.push_str(&format!("        sh:qualifiedMinCount {} ;\n", qr.min));
@@ -1063,7 +1050,7 @@ fn write_qualified_shape(
 /// Generate SHACL shapes TTL from a kit ontology using SPARQL queries.
 ///
 /// `Ok(None)` = kit has no ontology (nothing to generate). `Err` = the
-/// ontology exists but is broken — callers must be LOUD (finding #22).
+/// ontology exists but is broken — callers must be LOUD.
 pub(crate) fn generate_shacl_shapes(kit: &str) -> Result<Option<String>, String> {
     // EVERY installed vocabulary, not just this kit's (#104) — a class whose
     // parent lives in another kit (rdfs:subClassOf git-lex:Thing) cannot have
@@ -1110,10 +1097,9 @@ pub(crate) fn build_shacl_shapes(kit: &str) -> Result<Option<PathBuf>, String> {
 mod bounded_datatype_tests {
     use super::*;
 
-    /// tr1p's exact copia specimen (2026-08-11): a score declared as an integer
-    /// bounded 1..5 via `owl:withRestrictions`. Before this, the generator
-    /// emitted NOTHING for such a property — not even the base datatype — so
-    /// declaring the more precise type left the data less protected than plain
+    /// A score declared as an integer bounded 1..5 via `owl:withRestrictions`.
+    /// A generator that emits NOTHING for such a property — not even the base
+    /// datatype — leaves the more precise type less protected than plain
     /// `xsd:integer`, silently.
     const BOUNDED_TTL: &str = r#"
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
@@ -1138,7 +1124,7 @@ t:lookTechnicalScore a owl:DatatypeProperty ;
             .expect("shapes generate")
     }
 
-    /// The layering ruled by goodlux on 2026-11-16: the Subtexture base
+    /// The layering (per goodlux): the Subtexture base
     /// ontology declares the root class and the shared properties; git-lex
     /// declares its own root a subclass and its own properties equivalent,
     /// and keeps writing its own spellings. A kit class under git-lex:Thing
@@ -1188,9 +1174,9 @@ t:pointsAt a owl:ObjectProperty ; rdfs:domain t:Entry ; rdfs:range st:Thing .
         assert!(rest[..rest.find("    ] ;").unwrap()].contains("sh:nodeKind sh:IRI"), "{shapes}");
     }
 
-    /// Rob's build order via @tr1p, 2026-08-27: standard OWL 2 qualified
-    /// cardinality replaces the relatedTo{Class}Id twins. The author declares
-    /// SEMANTICS; the generator picks the enforceable form.
+    /// Standard OWL 2 qualified cardinality is how a kit constrains the class
+    /// of a reference. The author declares SEMANTICS; the generator picks the
+    /// enforceable form.
     #[test]
     fn qualified_cardinality_becomes_a_qualified_shape() {
         let ttl = r#"
@@ -1203,7 +1189,7 @@ t:Place a owl:Class .
 t:Being a owl:Class .
 
 # Mirrors reality: git-lex.ttl declares relatedToId as an ObjectProperty with
-# rdfs:domain git-lex:Thing, which is what produces Rob's ALWAYS-ENFORCED
+# rdfs:domain git-lex:Thing, which is what produces the ALWAYS-ENFORCED
 # baseline (sh:nodeKind sh:IRI) on every Thing class. The qualified shapes below
 # depend on that baseline for the broken-reference case, so the fixture has to
 # carry it or the test is checking a world we do not ship.
@@ -1239,8 +1225,8 @@ t:takeName a owl:DatatypeProperty ; rdfs:domain t:ScenarioTake ; rdfs:range <htt
         // reference stays a string literal (resolve.rs rule 7) and a bare
         // pattern would match it — but relatedToId is an ObjectProperty on
         // Thing, so every Thing class already carries an unconditional
-        // sh:nodeKind sh:IRI on this path. Rob's "must actually point at
-        // something" rule is shipped behaviour, and the qualified shapes lean
+        // sh:nodeKind sh:IRI on this path. That a reference must be an IRI
+        // is shipped behaviour (per goodlux), and the qualified shapes lean
         // on it. Asserted HERE so the qualified form cannot silently lose its
         // guard if the baseline ever stops being emitted.
         assert!(out.contains("sh:nodeKind sh:IRI"),
@@ -1250,22 +1236,18 @@ t:takeName a owl:DatatypeProperty ; rdfs:domain t:ScenarioTake ; rdfs:range <htt
         assert!(out.contains("must reference at least one Being"), "min-1 reads naturally:\n{out}");
     }
 
-    /// THE KNOWN GAP, measured rather than assumed. @nug3 found it, @tr1p
-    /// amended his own decree over it, and I confirmed both directions here
-    /// (2026-08-27) — including that MY OWN earlier claim was wrong.
-    ///
-    /// I told @tr1p the baseline sh:nodeKind closed the broken-reference hole.
-    /// It does not, and on relatedToId it cannot, because no value of it can
-    /// ever BE a literal:
+    /// THE KNOWN GAP, measured rather than assumed. The baseline sh:nodeKind
+    /// does not close the broken-reference hole, and on relatedToId it
+    /// cannot, because no value of it can ever BE a literal:
     ///
     ///   path form    `Soul/Note/x.md`        -> REFUSED outright
     ///   bracket form `<soul/Note/nope-xyz>`  -> CONSTRUCTED into a valid IRI,
     ///                                           no existence check anywhere
     ///
-    /// So a dangling `<copia/Place/typo>` still matches "/Place/" and SATISFIES
+    /// So a dangling `<kit/Place/typo>` still matches "/Place/" and SATISFIES
     /// "at least one Place". These shapes guarantee the SHAPE of a reference
     /// list, not that the things in it are real. If existence checking ever
-    /// lands, this test should fail and be rewritten as its receipt.
+    /// lands, this test should fail and be rewritten to prove it.
     #[test]
     fn dangling_reference_satisfies_a_qualified_shape() {
         let dangling = "https://repolex.ai/copia/Place/this-place-does-not-exist";
@@ -1275,7 +1257,7 @@ t:takeName a owl:DatatypeProperty ; rdfs:domain t:ScenarioTake ; rdfs:range <htt
              existence claim");
     }
 
-    /// ROB'S DEFAULT, and it is the half that must not regress: silence in the
+    /// THE DEFAULT (per goodlux), and it is the half that must not regress: silence in the
     /// ontology is PERMISSION. A class that says nothing about relatedToId gets
     /// no shape for it, and anything may go in.
     #[test]
@@ -1301,8 +1283,8 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Plain ; rdfs:range <http://ww
         assert!(out.contains("sh:maxInclusive 5"), "upper bound missing:\n{out}");
     }
 
-    /// The regression that motivated the fix: the property must not come out
-    /// bare. Before, this shape had a path and a comment and nothing else.
+    /// The property must not come out bare: a shape with a path and a comment
+    /// and nothing else constrains nothing.
     #[test]
     fn bounded_datatype_property_is_not_constraint_free() {
         let out = shapes_for(BOUNDED_TTL);
@@ -1325,7 +1307,7 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Plain ; rdfs:range <http://ww
         assert!(out.contains("at most 5"), "message omits upper bound:\n{out}");
     }
 
-    /// A plain xsd range must keep working exactly as before.
+    /// A plain xsd range still gets its plain `sh:datatype`.
     #[test]
     fn plain_xsd_range_unchanged() {
         let ttl = r#"
@@ -1347,9 +1329,8 @@ t:plainScore a owl:DatatypeProperty ;
 mod class_annotation_tests {
     use super::*;
 
-    /// tr1p's pin (authoringGuidance review, 2026-08-24): an annotation ON A
-    /// CLASS has no business producing a `sh:property`, and "it didn't" is
-    /// worth a test rather than an assumption. The generator's property
+    /// An annotation ON A CLASS must never produce a `sh:property`, and that
+    /// is worth a test rather than an assumption. The generator's property
     /// discovery filters on owl:DatatypeProperty/owl:ObjectProperty; this
     /// holds that line for git-lex:authoringGuidance and git-lex:foldered
     /// (both owl:AnnotationProperty since kit-base 0.10.3).
@@ -1393,11 +1374,11 @@ t:journalId a owl:DatatypeProperty ;
 mod template_hint_tests {
     use super::*;
 
-    /// tr1p's copia specimen end to end (2026-08-11): ontology -> generated
-    /// shapes -> template hints. Before, BOTH ends dropped type information —
-    /// the shapes emitted nothing for a bounded datatype (#99) and the hint
-    /// called every literal "str" (#100). This walks the whole path so the two
-    /// fixes are pinned together: if either regresses, the hint goes wrong.
+    /// End to end: ontology -> generated shapes -> template hints. BOTH ends
+    /// can drop type information — shapes that emit nothing for a bounded
+    /// datatype (#99) and a hint that calls every literal "str" (#100). This
+    /// walks the whole path so the two are pinned together: if either
+    /// regresses, the hint goes wrong.
     const KIT_TTL: &str = r#"
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -1458,7 +1439,7 @@ t:lookTakenOn a owl:DatatypeProperty ;
         assert!(hint.contains("date"), "date taught as `{hint}`");
     }
 
-    /// A genuine string must still say str — the fix is about accuracy, not
+    /// A genuine string must still say str — the hint is about accuracy, not
     /// about never saying "str".
     #[test]
     fn genuine_string_still_says_str() {
@@ -1540,12 +1521,12 @@ ex:SceneShape a sh:NodeShape ;
         Ok(report.results().len())
     }
 
-    /// @tr1p's Q(B): sh:pattern INSIDE sh:qualifiedValueShape. Legal SHACL, but
-    /// he asked me to finish the way I started — by probing, not assuming. This
-    /// is the form the spec actually ships, so it is the one that must work.
+    /// sh:pattern INSIDE sh:qualifiedValueShape. Legal SHACL, but probed here
+    /// rather than assumed: this is the form the generator emits, so it is
+    /// the one that must work.
     #[test]
     fn probe_pattern_inside_qualified_value_shape() {
-        // IRIs carry the class in the path (Rob's naming law, 2026-07-16).
+        // IRIs carry the class in the path (the naming law, per goodlux).
         let ok = r#"
 @prefix ex: <http://example.org/> .
 ex:s1 a ex:Scene ; ex:relatedToId <https://repolex.ai/copia/Place/greenhouse>,
@@ -1557,18 +1538,18 @@ ex:s2 a ex:Scene ; ex:relatedToId <https://repolex.ai/copia/Place/greenhouse> .
 "#;
         assert_eq!(validate_with(PATTERN_SHAPES, ok), Ok(0),
             "sh:pattern inside sh:qualifiedValueShape IS supported — this is the form \
-             @tr1p's spec ships, so it had to be probed rather than assumed");
+             the generator emits, so it had to be probed rather than assumed");
         assert_eq!(validate_with(PATTERN_SHAPES, no_being), Ok(1),
             "a Scene with a Place and no Being must violate exactly the Being shape");
 
         // NOTE the dependency this rests on, which the shape itself cannot show:
         // it reads the CLASS OUT OF THE IRI PATH, sound only because instance
-        // IRIs are <namespace/Class/id> by the naming law Rob ruled 2026-07-16.
+        // IRIs are <namespace/Class/id> by the naming law (per goodlux).
         // No target node is resolved. If that law softens, this check silently
-        // weakens and nothing here will say so. (@tr1p's words, kept.)
+        // weakens and nothing here will say so.
     }
 
-    /// tr1p's Q1: does the stack we SHIP support sh:qualifiedValueShape at all?
+    /// Does the stack we SHIP support sh:qualifiedValueShape at all?
     /// Everything else is theory until this passes.
     #[test]
     fn probe_qualified_value_shape_capability() {
@@ -1584,7 +1565,7 @@ ex:p1 a ex:Place . ex:b1 a ex:Being .
 ex:s2 a ex:Scene ; ex:relatedToId ex:p1 .
 ex:p1 a ex:Place .
 "#;
-        // tr1p's Q2: the referenced node exists but its TYPE is not in the
+        // The referenced node exists but its TYPE is not in the
         // graph — the cross-repo case. Pass or fail?
         let unresolvable = r#"
 @prefix ex: <http://example.org/> .
@@ -1593,7 +1574,7 @@ ex:s3 a ex:Scene ; ex:relatedToId ex:elsewhere .
         assert_eq!(validate(ok), Ok(0),
             "the shipped SHACL stack DOES support sh:qualifiedValueShape + \
              sh:qualifiedMinCount — two property shapes on the same sh:path, each \
-             constraining a different qualified subset (@tr1p's design)");
+             constraining a different qualified subset");
         assert_eq!(validate(bad), Ok(1),
             "a Scene with a Place but no Being must violate exactly the Being shape");
 
@@ -1624,7 +1605,7 @@ mod equivalent_property_tests {
     use shacl_validation::shacl_processor::{GraphValidation, ShaclProcessor, ShaclValidationMode};
     use shacl_validation::store::Graph;
 
-    /// The real shape of the seam, in miniature (goodlux, 2026-09-17): a base
+    /// The shape of the seam, in miniature: a base
     /// Thing requires exactly one `t:id`; a kit's Node inherits from it and
     /// writes its OWN spelling, `p:id`, declared equivalent. The node must
     /// satisfy the inherited rule under its own spelling.
@@ -1718,7 +1699,7 @@ u:c a owl:DatatypeProperty ; owl:equivalentProperty s:b .
         assert!(out.contains("sh:datatype xsd:dateTime"), "datatype kept on the merged shape:\n{out}");
     }
 
-    /// (d) A property with no equivalents is emitted exactly as before.
+    /// (d) A property with no equivalents is emitted with a plain path.
     #[test]
     fn unrelated_property_keeps_a_plain_path() {
         let out = shapes_for(SEAM_TTL);
@@ -1746,8 +1727,8 @@ u:c a owl:DatatypeProperty ; owl:equivalentProperty s:b .
     /// (c) The shipped validator, on the generated shapes: a Node carrying
     /// ONLY its own spelling passes the inherited cardinality rule; a Node
     /// carrying only the parent's spelling passes too; a Node with neither
-    /// fails it. This is the receipt that the alternative path is evaluated
-    /// as a union, not the assumption.
+    /// fails it. This proves the alternative path is evaluated as a union
+    /// rather than assuming it.
     #[test]
     fn node_with_only_its_own_spelling_satisfies_the_inherited_rule() {
         let shapes = shapes_for(SEAM_TTL);

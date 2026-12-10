@@ -1,4 +1,4 @@
-//! Saved queries as documents (goodlux, 2026-11-16).
+//! Saved queries as documents.
 //!
 //! A saved query is a document of a `Query` class (`git-lex:Query`, and each
 //! kit's own subclass such as `soul:Query`), in that kit's `Query/` folder.
@@ -8,8 +8,8 @@
 //! a query by its address and run it.
 //!
 //! A stored query is named by its id, exactly as stored:
-//! `<soul/Query/soul-kit-recent>` (goodlux, 2026-11-27). The earlier home,
-//! `.lex/query/<name>.md`, has no id and is no longer read.
+//! `<soul/Query/soul-kit-recent>`. A file at `.lex/query/<name>.md` has no
+//! id and is not read.
 
 use std::path::{Path, PathBuf};
 
@@ -113,8 +113,8 @@ fn is_template(name: &str) -> bool {
 }
 
 /// A stored query is named by its id, exactly as stored, angle brackets and
-/// all: `<soul/Query/soul-kit-recent>` (goodlux, 2026-11-27). The store's full address
-/// (`<https://repolex.ai/7r1pl3f0rc3/w4r3z/soul/Query/recent>`) is the same
+/// all: `<soul/Query/soul-kit-recent>`. The store's full address
+/// (`<https://repolex.ai/some-squad/some-store/soul/Query/recent>`) is the same
 /// id. Returns the kit's name and the document's name, or a sentence saying
 /// how to write it.
 pub fn parse_id(root: &Path, given: &str) -> Result<(String, String), String> {
@@ -177,7 +177,7 @@ pub fn names(root: &Path) -> Vec<String> {
 
 /// The last segment of the frontmatter key that names the service a query
 /// runs against (`soul.Query.service`): `git-lex`, `pan`, `ravel`, `horae`,
-/// `punctum` or `syrinx` (goodlux, 2026-11-27).
+/// `punctum` or `syrinx`.
 pub const SERVICE_KEY: &str = "service";
 
 /// The service git-lex itself is. The only one `git lex query` runs.
@@ -227,7 +227,7 @@ fn declared_words(frontmatter: Option<&str>) -> Vec<String> {
 
 /// Find a stored query by name and put in the caller's parameters. Every
 /// failure is one plain sentence saying what to do. A query that names no
-/// service is refused: the service is required (goodlux, 2026-11-27).
+/// service is refused: the service is required (per goodlux).
 pub fn resolve(root: &Path, id: &str, given: &[(String, String)]) -> Result<Resolved, String> {
     let (kit, name) = parse_id(root, id)?;
     let id = id_of(&kit, &name);

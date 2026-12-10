@@ -19,29 +19,29 @@ use std::process::Command;
 
 /// The closed operator vocabulary of the v1 sidecar format (spo format
 /// spec §4). The WALKER stays vocabulary-tolerant — history legally carries
-/// retired vocab, counted in DropAccounting — but the write-gate is strict:
-/// nothing outside this set can be WRITTEN anymore. Adding an operator is a
-/// spec revision, not a code change.
+/// operators outside this set, counted in DropAccounting — but the write-gate
+/// is strict: nothing outside this set can be WRITTEN. Adding an operator is
+/// a spec revision, not a code change.
 pub const SPO_OPERATORS_V1: &[&str] = &["hasValue", "linksTo"];
 
 /// Validate one sidecar's full content against the v1 format spec. This is
 /// the round-trip write-gate: it runs at save, AFTER extraction writes the
 /// sidecars, using the same `splitn(3, " | ")` shape rule as the history
-/// walker — so nothing can be written that history can't later read (the
-/// enforcement brick the 3-month wrapped-line bug proved missing).
+/// walker — so nothing can be written that history can't later read (a
+/// value wrapped across two physical lines, for example).
 ///
 /// Returns (1-based line number, error) pairs; empty = valid.
 ///
-/// Rules (spec §2, §4, §5 — all Rob-ruled 2026-07-30/08-01):
+/// Rules (spec §2, §4, §5 — per goodlux):
 ///   - `subject | operator | object`, splitn(3): exactly three fields
 ///   - no blank lines
 ///   - operator ∈ SPO_OPERATORS_V1 (closed vocabulary)
 ///   - object: no control characters (Unicode Cc — the standard property,
 ///     not a homegrown parser; format chars Cf stay legal)
 ///   - `hasValue` with empty object is LEGAL (present-but-empty field)
-///   - `linksTo`: non-empty target. ONE law (Rob-ruled 2026-08-08): the
-///     target is a repo-root-relative path; a historical leading `/`
-///     (retired repo-rooted form) names the same path and is normalized at
+///   - `linksTo`: non-empty target. ONE law (per goodlux): the
+///     target is a repo-root-relative path; a leading `/` (the repo-rooted
+///     form found in history) names the same path and is normalized at
 ///     emit, so it is tolerated here — the gate polices shape, the emitter
 ///     owns resolution.
 pub fn validate_sidecar_v1(content: &str) -> Vec<(usize, String)> {
@@ -89,9 +89,9 @@ pub fn validate_sidecar_v1(content: &str) -> Vec<(usize, String)> {
 /// touched sidecar paths (renames as pairs). There is deliberately NO
 /// line-level diff detail here — the walk diffs full RESOLVED sidecar
 /// content per side, so touched paths are the only diff input it needs.
-/// (The old unified-diff parsing layer that used to live here mis-parsed
-/// filenames containing spaces and swallowed git failures; NUL-separated
-/// --name-status has neither problem.)
+/// (Parsing unified-diff text would mis-parse filenames containing spaces
+/// and could swallow git failures; NUL-separated --name-status has neither
+/// problem.)
 pub struct WalkCommit {
     /// Full commit SHA.
     pub sha: String,
@@ -111,8 +111,8 @@ use crate::find_git_root;
 
 /// Collect the walk inputs for a list of SHAs. Any git failure is an ERROR
 /// for the whole walk: a commit whose diff can't be read must stop the
-/// build, not silently contribute nothing (a corrupt object used to shrink
-/// history with exit 0 — adversarial finding 1e).
+/// build, not silently contribute nothing (a corrupt object would otherwise
+/// shrink history with exit 0).
 pub fn collect_commits_from_shas(
     shas: &[String],
     horizon_start: Option<&str>,
@@ -132,7 +132,7 @@ pub fn collect_commits_from_shas(
         });
     }
     // Every diff through ONE `git diff-tree --stdin` (a process per commit
-    // was an hour of a 88k-commit rebuild, #15). Same options as before:
+    // costs about an hour of an 88k-commit rebuild, #15). Options:
     // NUL-separated name-status, `-M50%` rename detection (folder recases
     // must pair old→new, not read as delete+create), sidecars only.
     let mut input = String::new();
@@ -279,9 +279,9 @@ const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 /// The `-z` record format: `<status>\0<path>\0` for single-path statuses
 /// (A/M/D/T), `<status>\0<old>\0<new>\0` for two-path statuses (R<score>,
 /// C<score>). Paths are RAW — no C-style quoting, so filenames with spaces,
-/// quotes, or unicode arrive intact (the old human-format header parsing
-/// mangled space-bearing names and silently dropped their sidecars from
-/// history — adversarial finding 1c).
+/// quotes, or unicode arrive intact (parsing the human-format header would
+/// mangle space-bearing names and silently drop their sidecars from
+/// history).
 ///
 /// Status handling: A/M/D/T → touched (the resolved-set diff decides what
 /// actually changed); R → rename pair; C → the NEW path is touched (a copy
@@ -321,18 +321,15 @@ pub fn parse_name_status_z(raw: &str) -> (Vec<String>, Vec<(String, String)>) {
 // Orphan cleanup — git-aware, used by the pre-commit hook
 // ════════════════════════════════════════════════════════════════════════════
 //
-// Phase 3 (2026-04-11): replaces the old `cleanup_orphaned_sidecars()` that
-// lived in main.rs. The old version walked .lex/extract/ and called
-// `Path::exists()` on the reconstructed source path, which broke on macOS
-// APFS because it's case-insensitive by default: after a rename like
-// `friend/ → Friend/`, `Path::new("friend/1ux.md").exists()` returns TRUE
-// even when the actual file is at `Friend/1ux.md`. Orphans silently
-// survived. On the lowercase → capital class proclamation, every agent
-// would have generated ghost triples fleet-wide.
+// Cleanup asks git, not the filesystem. Walking .lex/extract/ and calling
+// `Path::exists()` on the reconstructed source path breaks on macOS APFS,
+// which is case-insensitive by default: after a rename like
+// `friend/ → Friend/`, `Path::new("friend/alice.md").exists()` returns TRUE
+// even when the actual file is at `Friend/alice.md`. Orphans would silently
+// survive, and a folder recase would leave ghost triples behind.
 //
-// The new approach asks git, not the filesystem, via `git diff --cached
-// --name-status -M50%`. Git gives us exact casing and a structured change
-// set that distinguishes deletes from renames — so we can:
+// `git diff --cached --name-status -M50%` gives exact casing and a
+// structured change set that distinguishes deletes from renames — so we can:
 //
 //   - delete stale .spo mirrors when an .md is deleted
 //   - `git mv` stale .spo mirrors to the new path when an .md is renamed,
@@ -383,13 +380,13 @@ impl CleanupReport {
 ///
 /// Current extractors:
 ///   - `fm`   : frontmatter (YAML header → triples, mainline)
-///   - `md`   : markdown links (tree-sitter walker → `linksTo`; the
-///              wikilink/mention lanes are retired)
+///   - `md`   : markdown links (tree-sitter walker → `linksTo`; wikilinks
+///              and mentions are not read)
 ///
-/// Historical suffixes (kept so cleanup still globs their legacy sidecars):
-///   - `cc`   : claude-code JSONL sessions — extractor deleted
-///              (Rob-ruled 2026-08-01; transcript analytics is ravel's
-///              domain), old sidecars may survive in repos and history
+/// Suffixes with no extractor (kept so cleanup still globs their sidecars):
+///   - `cc`   : claude-code JSONL sessions — git-lex has no such extractor
+///              (per goodlux; transcript analytics belongs to another
+///              tool), but its sidecars may exist in repos and history
 ///
 /// Future extractors (not yet implemented but named in the spec):
 ///   - `gliner` : entity mentions via the gliner2 Rust crate
@@ -406,7 +403,7 @@ const SPO_EXTRACTOR_SUFFIXES: &[&str] = &["fm", "md", "cc", "gliner", "haiku"];
 ///
 /// A git FAILURE is an error, never "nothing staged": conflating the two
 /// silently skips orphan cleanup, which is exactly the ghost-triple scenario
-/// this machinery exists to prevent (review finding A6).
+/// this machinery exists to prevent.
 ///
 /// Uses `diff --cached` (index vs HEAD) because this function is called
 /// from the pre-commit hook, where changes have been staged by the hook
@@ -503,7 +500,7 @@ pub fn parse_staged_md_changes(raw: &str) -> (Vec<String>, Vec<(String, String)>
     (deleted, renamed)
 }
 
-/// For a source .md path like `friend/1ux.md`, return all the sidecar
+/// For a source .md path like `friend/alice.md`, return all the sidecar
 /// paths under `.lex/extract/` that correspond to it. Checks every known
 /// extractor suffix and returns the ones that are currently TRACKED BY
 /// GIT (in the index).
@@ -532,8 +529,7 @@ fn sidecar_paths_for_md(index: &IndexProbe, md_path: &str) -> Vec<String> {
 /// pass and without a process per path. The index is re-read before each
 /// answer when it changed on disk, so a `git rm`/`git mv` made between two
 /// checks is seen; every merge stage counts as tracked, as it does for
-/// ls-files. Any libgit2 failure answers "not tracked", as a failed spawn
-/// did.
+/// ls-files. Any libgit2 failure answers "not tracked".
 ///
 /// Why not `Path::exists()`? Because on macOS APFS (case-insensitive by
 /// default), the filesystem answer is wrong for case-only rename cases.
@@ -604,10 +600,9 @@ fn git_mv(root: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
 }
 
 /// Clean up .spo sidecars for .md files that are being deleted or renamed
-/// in the currently-staged commit. This is the Phase 3 replacement for
-/// `cleanup_orphaned_sidecars()` — it asks git for the change set instead
-/// of walking the filesystem, which fixes the APFS case-insensitivity
-/// bug and adds rename-as-move support.
+/// in the currently-staged commit. It asks git for the change set instead
+/// of walking the filesystem, so it is correct on a case-insensitive
+/// filesystem (APFS) and can move a sidecar when its source is renamed.
 ///
 /// Called from the pre-commit hook (via `cmd_extract`) so the .spo moves
 /// and deletes are staged into the same commit as the .md change itself.
@@ -630,8 +625,9 @@ pub fn cleanup_sidecars_for_staged_changes() -> CleanupReport {
     };
 
     // Every git call runs with current_dir(root) — no process-global cwd
-    // mutation (the old save/cd/restore dance was fragile and leaked repo-
-    // relative behavior into every other subprocess while active).
+    // mutation (changing and restoring the process's directory is fragile
+    // and leaks repo-relative behavior into every other subprocess
+    // meanwhile).
     let raw = match git_staged_md_changes(&root) {
         Ok(r) => r,
         Err(e) => {
@@ -673,12 +669,12 @@ pub fn cleanup_sidecars_for_staged_changes() -> CleanupReport {
         // mv it. Otherwise skip — the next extract pass will regenerate
         // sidecars under the new path naturally.
         //
-        // We check "is this path in the index?" via `git ls-files`
+        // We check "is this path in the index?" through git's index
         // instead of `Path::exists()` because on macOS APFS (case-
         // insensitive default), a case-only rename like friend/ → Friend/
         // produces a situation where the old sidecar at
-        // `.lex/extract/friend/1ux.md.fm.spo` and the proposed new path
-        // `.lex/extract/Friend/1ux.md.fm.spo` resolve to the same inode.
+        // `.lex/extract/friend/alice.md.fm.spo` and the proposed new path
+        // `.lex/extract/Friend/alice.md.fm.spo` resolve to the same inode.
         // `Path::exists()` returns true for both. Git's index always
         // tracks paths with exact casing, so asking git gives us the
         // correct answer.
@@ -693,8 +689,8 @@ pub fn cleanup_sidecars_for_staged_changes() -> CleanupReport {
             // before this save — already wrote fresh sidecars at the new
             // path. The rename's intent ("content lives at the new path")
             // is satisfied; the source is simply stale — delete it.
-            // Erroring here instead hard-failed every class-move save
-            // that followed a dry-run (tr1p's 0.9.0 convergence find).
+            // Erroring here instead would hard-fail every class-move save
+            // that follows a dry-run.
             // A case-only rename resolving to the same inode on APFS is
             // excluded by the path-inequality guard: git's index tracks
             // exact casing, so same-inode ≠ same tracked path.
@@ -718,7 +714,7 @@ pub fn cleanup_sidecars_for_staged_changes() -> CleanupReport {
             if index.tracked(&new_meta) && new_meta != old_meta {
                 // Same rule as the sidecars above: tracked destination
                 // means the move already happened — the source is stale,
-                // and silently skipping it left it tracked forever.
+                // and silently skipping it would leave it tracked forever.
                 match git_rm(&root, &old_meta) {
                     Ok(()) => report.deleted.push(old_meta),
                     Err(e) => report.errors.push(e),
@@ -740,9 +736,8 @@ pub fn cleanup_sidecars_for_staged_changes() -> CleanupReport {
 // ════════════════════════════════════════════════════════════════════════════
 
 /// Strip the extractor suffix from a sidecar relative path, returning the
-/// source document path. Mirrors the extractor's cleanup logic in
-/// src/main.rs:5442 so the canonical URI derivation stays consistent with
-/// the extractor's conventions.
+/// source document path, by the extractor's own naming convention, so the
+/// canonical URI derivation stays consistent with it.
 ///
 /// Known suffixes (ordered longest-first so we don't eat `.spo` when the
 /// real suffix is `.fm.spo`):
@@ -776,10 +771,10 @@ pub fn derive_source_document(sidecar_rel_path: &str) -> Option<String> {
 ///
 /// [`cleanup_sidecars_for_staged_changes`] can only see damage save itself
 /// is about to commit — it reads the STAGED md changes. A sidecar orphaned
-/// by a raw git delete/rename OUTSIDE save (historically: hookless-clone
-/// commits) leaves the tree clean, so save short-circuited at "Nothing to
-/// save" and the orphan kept its facts alive in every future sync. Same
-/// ethos as save converging its own pre-commit hook: derived state under
+/// by a raw git delete/rename OUTSIDE save (a commit from a clone without
+/// the hook, for example) leaves the tree clean, so save would stop at
+/// "Nothing to save" and the orphan would keep its facts alive in every
+/// future sync. As with save converging its own pre-commit hook: derived state under
 /// .lex/extract/ is save's product, so save converges it. The removal
 /// becomes a staged deletion in THIS save, and the next sync retracts the
 /// orphan's facts honestly. Unknown .spo suffixes are left untouched
@@ -810,10 +805,10 @@ pub fn remove_orphaned_sidecars(root: &std::path::Path) -> Vec<String> {
 
 /// Committed-sidecar reads for the one-graph walk, in process (libgit2).
 ///
-/// One repository handle per walk. It replaces a `git show` / `git ls-tree` /
-/// `git cat-file` process per sidecar per commit, which was most of a
-/// sync's wall time once a repo reached tens of thousands of documents
-/// (#15). The read semantics are unchanged:
+/// One repository handle per walk. A `git show` / `git ls-tree` /
+/// `git cat-file` process per sidecar per commit would be most of a
+/// sync's wall time once a repo reaches tens of thousands of documents
+/// (#15). The read semantics:
 ///
 /// "Path absent at this commit" is a NORMAL outcome — the added/deleted side
 /// of a diff resolves against a commit where the file doesn't exist — and
@@ -829,7 +824,7 @@ pub struct SidecarReader {
     trees: HashMap<String, Option<git2::Oid>>,
     /// tree oid → its entries (name → (oid, is a blob)). libgit2 re-reads
     /// and re-parses a large tree on every path lookup, so a folder of 180k
-    /// sidecars cost a full parse per sidecar read. Trees are content-
+    /// sidecars would cost a full parse per sidecar read. Trees are content-
     /// addressed: an unchanged folder is one entry across every commit.
     dirs: HashMap<git2::Oid, HashMap<String, (git2::Oid, bool)>>,
 }
@@ -968,11 +963,11 @@ fn read_sidecar_at_commit(sha: &str, sidecar_path: &str) -> Result<Vec<String>, 
 // query surface uses — one resolver, no drift between history and query.
 // Predicates (assertedIn/retractedIn, SpoEvent) are DECLARED in git-lex.ttl.
 
-/// The one graph's IRI — Rob-ruled 2026-07-21, class authored in git-lex.ttl
+/// The one graph's IRI — per goodlux, class declared in git-lex.ttl
 /// v0.7 (`git-lex:LexHistoryGraph ⊑ git-lex:NamedGraph`). A bare per-store
 /// singleton: the SAME IRI in every git-lex repo, so documented/kit-shipped
-/// queries work verbatim everywhere. (A genesisSha-tailed variant was
-/// considered and backed out — which-repo provenance is a FACT on the Repo
+/// queries work verbatim everywhere. (The IRI does not end in the genesis
+/// sha: which-repo provenance is a FACT on the Repo
 /// node, not something IRIs carry.) Class-in-path per the universal law; NOT
 /// under NamedGraph/ like the machinery graphs.
 pub fn lexhistory_graph_iri() -> &'static str {
@@ -980,8 +975,8 @@ pub fn lexhistory_graph_iri() -> &'static str {
     IRI.get_or_init(|| format!("{}git-lex/LexHistoryGraph", crate::git::store_root()))
 }
 
-/// The statement-lifecycle predicates, declared in git-lex.ttl v0.5+
-/// (kit-base 9e6f4bf): domain git-lex:SpoEvent, range git2:Commit.
+/// The statement-lifecycle predicates, declared in git-lex.ttl v0.5+:
+/// domain git-lex:SpoEvent, range git2:Commit.
 pub const ONEGRAPH_ASSERTED_IN: &str = "https://repolex.ai/ontology/git-lex/assertedIn";
 pub const ONEGRAPH_RETRACTED_IN: &str = "https://repolex.ai/ontology/git-lex/retractedIn";
 
@@ -1040,7 +1035,7 @@ pub fn onegraph_event(
     let mut hasher = Sha256::new();
     hasher.update(key.as_bytes());
     let hash = format!("{:x}", hasher.finalize());
-    // The SpoEvent node (git-lex.ttl, Rob-ruled 2026-07-21): a first-class
+    // The SpoEvent node (git-lex.ttl, per goodlux): a first-class
     // Thing — one temporal event in a statement's lifecycle. Its IRI derives
     // under the universal law (t-box minus `ontology/`), and its id is the
     // event's composite identity (triple + commit + direction), encoded.
@@ -1057,10 +1052,9 @@ pub fn onegraph_event(
         // The event carries NO base fact: events are pure history. The base
         // (plain-triple) layer is the MATERIALIZED NOW — maintained by the
         // walk engine as true final state (insert on net-assert, REMOVE on
-        // net-retract), per the ruled contract: "'now' is a view … of the
-        // latest assertions that have not been retracted." An unconditional
-        // base fact here was the defect that let retracted values linger as
-        // plain triples.
+        // net-retract): the now view holds the latest assertions that have
+        // not been retracted. An unconditional base fact here would let
+        // retracted values linger as plain triples.
         // 1) the event's class (git-lex:SpoEvent — machine-derived, validated
         //    by the emitter's integrity checks, not the save-time gate)
         format!(
@@ -1098,10 +1092,10 @@ pub fn onegraph_event(
 /// base-layer changes so far are written and dropped from memory. Each
 /// batch is exactly an incremental append onto what the earlier batches
 /// wrote, so the finished graph is the same graph. Held in one piece, a
-/// rebuild's single store transaction cost about 3 KB of memory per quad —
-/// 36 GB at 88,000 commits — and grew with the whole of history.
+/// rebuild's single store transaction would cost about 3 KB of memory per
+/// quad — 36 GB at 88,000 commits — and grow with the whole of history.
 ///
-/// An append (`clear_first = false`) still writes once, at the end: its
+/// An append (`clear_first = false`) writes once, at the end: its
 /// size follows the change, not the repo.
 ///
 /// What a batched rebuild gives up is all-or-nothing: killed part-way, the
@@ -1233,20 +1227,20 @@ pub fn onegraph_walk_engine_with(
         events_emitted: 0,
     };
 
-    // ─── Resolved-set diffing (BUG 1 fix, Rob-ruled; the contract is in the
-    // SpoEvent class comment: "diffed as RESOLVED sets per commit") ───
+    // ─── Resolved-set diffing (per goodlux; the contract is in the
+    // SpoEvent class comment in git-lex.ttl) ───
     //
     // Per commit we resolve the FULL old and new content of every touched
     // sidecar through the real emitter, and diff the RESOLVED TRIPLE SETS —
     // never raw .spo lines. Events exist only for triples that genuinely
-    // entered or left the resolved world in this commit. This kills, by
-    // construction, every raw-line artifact the triage documented:
+    // entered or left the resolved world in this commit. This rules out, by
+    // construction, every artifact a raw-line diff would produce:
     //   - pure file moves (stable Thing IRI): identical sets → ZERO events;
     //   - prefix recases (soul.friend. → soul.Friend.) resolving to the same
-    //     triples: identical sets → ZERO events (the m4rq no-op churn);
+    //     triples: identical sets → ZERO events;
     //   - value reorders / duplicate values: set semantics → ZERO events;
     //   - IRI-changing moves (type/case changes): honest retract-at-old +
-    //     assert-at-new (different Things by design — the m4rq type ruling).
+    //     assert-at-new (different Things by design).
     // No rename special-casing: renames only pair old→new paths for content
     // fetching; the sets carry all the semantics.
 
@@ -1261,7 +1255,7 @@ pub fn onegraph_walk_engine_with(
     // resolution context is constant), so repo-wide guard scans amortize to
     // one resolve per unique sidecar version. Guard scans count into a
     // SCRATCH accounting — those sidecars' lines are counted when their own
-    // commits walk; the guard must not inflate the receipt.
+    // commits walk; the guard must not inflate the counts.
     // Dropped at every batch write: a cache, so emptying it changes no
     // answer, and an old sidecar version stops being asked for as the walk
     // moves forward.
@@ -1284,8 +1278,8 @@ pub fn onegraph_walk_engine_with(
     // appends their events.
     //
     // Every store operation in this walk is a hard error: this graph is the
-    // system of record, and "printed a warning but reported success" was the
-    // defect class that let a build fail invisibly (review finding A2).
+    // system of record, and printing a warning while reporting success
+    // would let a build fail invisibly.
     if clear_first {
         clear_graph_in_batches(store, &graph_node, batch_quads)
             .map_err(|e| format!("one-graph clear (full rebuild) failed: {e}"))?;
@@ -1310,8 +1304,8 @@ pub fn onegraph_walk_engine_with(
         //
         // Retract guard (#28): a retract candidate may still be asserted by
         // an UNTOUCHED sidecar — duplicate ids enter history through merge
-        // commits (which bypass the pre-commit identity gate), pre-gate
-        // history, and stale .lex/extract/ subtrees; and a document's other
+        // commits (which bypass the pre-commit identity gate), history
+        // older than the gate, and stale .lex/extract/ subtrees; and a document's other
         // sidecars carry its File node's anchor too. The per-commit diff
         // sees only touched paths, so deleting one duplicate would emit a
         // false death event AND drop the survivor's facts from the base
@@ -1325,7 +1319,7 @@ pub fn onegraph_walk_engine_with(
         // document (a File node) or to a document whose fileId edge points
         // from the candidate subject (a Thing). Those few are read and
         // resolved; the rest of the repo is not (#15 — scanning the whole
-        // extract tree made every edit cost the size of the repo).
+        // extract tree would make every edit cost the size of the repo).
         let retracts: Vec<&String> = old_triples.difference(&new_triples).collect();
         let still_live: HashSet<&String> = if retracts.is_empty() {
             HashSet::new()
@@ -1351,7 +1345,7 @@ pub fn onegraph_walk_engine_with(
         }
     }
 
-    // ─── Base layer = the MATERIALIZED NOW (ruled contract) ───
+    // ─── Base layer = the MATERIALIZED NOW ───
     // net-assert → the plain triple is (re)asserted alongside its events;
     // net-retract → the plain triple is REMOVED from the graph. Commits are
     // walked oldest→newest and the last op on a triple wins, so applying
@@ -1359,7 +1353,7 @@ pub fn onegraph_walk_engine_with(
     // net effect would. The last (for an append, the only) write:
     state.write_batch()?;
 
-    // Completeness accounting (BUG 4). Malformed lines hard-fail above;
+    // Completeness accounting. Malformed lines hard-fail above;
     // what remains countable is emitter-side drops and unknown suffixes.
     if acct.empty_object > 0 || acct.resolver_other > 0 || acct.unknown_suffix > 0 || acct.resolver_errors > 0 {
         eprintln!(
@@ -1368,7 +1362,7 @@ pub fn onegraph_walk_engine_with(
             acct.unknown_suffix, acct.resolver_errors
         );
     }
-    // #28 receipt: suppressed duplicate retracts are correct behavior but
+    // #28: suppressed duplicate retracts are correct behavior but
     // never silent — they mean duplicate Thing ids exist(ed) in history.
     if acct.dup_retracts_suppressed > 0 {
         eprintln!(
@@ -1394,16 +1388,16 @@ pub fn onegraph_walk_engine_with(
 // Resolve one sidecar's full content at a commit into the set of its
 // resolved triple-quad lines (graph term constant, so line-set semantics
 // == triple-set semantics). Also counts lines in / lines dropped by the
-// resolver (a line yielding zero triples) — the completeness accounting
-// foundation (BUG 4).
-// Accounting (BUG 4): every sidecar line either yields triples, is
-// counted (`resolver_other`, `unknown_suffix`), or HARD-FAILS the walk
-// (malformed shape / empty object). The walker knows ONE sidecar format;
-// a line violating it is either a real bug (fix it) or pre-standard
-// dev-era data that `dev_history_horizon` in .lex/repo.yml should be
+// resolver (a line yielding zero triples) — the basis of the completeness
+// accounting.
+// Accounting: every sidecar line either yields triples, is
+// counted (`empty_object`, `resolver_other`, `unknown_suffix`), or
+// HARD-FAILS the walk (malformed shape). The walker knows ONE sidecar
+// format; a line violating it is either a real bug (fix it) or data older
+// than the format that `dev_history_horizon` in .lex/repo.yml should be
 // fencing. Nothing vanishes silently, and nothing is tolerated quietly.
 // The shared emitter (`emit_spo_line_nquads`, also serving the now view
-// + `git lex query`) is deliberately untouched; lines it drops for its
+// + `git lex query`) does no accounting of its own; lines it drops for its
 // own reasons land in `resolver_other`.
 #[derive(Default)]
 struct DropAccounting {
@@ -1414,7 +1408,7 @@ struct DropAccounting {
     resolver_errors: u32,        // errors reported by the shared emitter
     // #28: retracts suppressed because an UNTOUCHED sidecar still
     // asserts the same triple (duplicate ids from merge commits or
-    // pre-gate history). Suppression is correct — the fact never left
+    // history older than the gate). Suppression is correct — the fact never left
     // the world — but it must be visible, not silent.
     dup_retracts_suppressed: usize,
 }
@@ -1440,8 +1434,8 @@ fn resolve_commit_sides<'c>(
     // Touched sidecars, old side vs new side. Renames pair old→new;
     // everything else appears under the same path on both sides (a path
     // absent at a commit resolves to a verified-empty set — see
-    // read_sidecar_at_commit: absence is checked, never assumed from a
-    // failed `git show`).
+    // SidecarReader: absence is checked, never assumed from a
+    // failed read).
     let mut old_side: HashSet<&str> = HashSet::new();
     let mut new_side: HashSet<&str> = HashSet::new();
     for p in &c.touched {
@@ -1487,7 +1481,7 @@ fn resolve_sidecar_lines(
     let mut triples: HashSet<String> = HashSet::new();
     let mut emitted_types: HashSet<String> = HashSet::new();
     // Both plane anchors, derived from the FULL sidecar at this commit
-    // (identity model re-anchor). The anchor facts (File type, Thing
+    // (identity model). The anchor facts (File type, Thing
     // type, fileId edge) join the resolved set so they diff temporally
     // like every other fact — a file move is exactly one fileId
     // retract+assert pair, nothing else. Warnings stay quiet here: the
@@ -1543,8 +1537,9 @@ fn resolve_sidecar_lines(
         // Emitter errors are COUNTED (a line can yield some triples AND
         // errors — e.g. one rejected value among several); the now path
         // counts the same errors, so the walk must too. warn=false: the
-        // walk revisits every commit — replaying the save path's live
-        // to-dos per visit is the #73 spam (the counts still land).
+        // walk revisits every commit — replaying the save path's
+        // warnings per visit would flood the output (#73; the counts
+        // still land).
         acct.resolver_errors += crate::nquad::emit_spo_line_nquads(
             line, &subjects, one_graph, relpath_str, ctx,
             false,
@@ -1575,7 +1570,7 @@ fn resolve_sidecar_at(
     warned_unknown: &mut HashSet<String>,
 ) -> Result<HashSet<String>, String> {
     // Unknown extractor suffix: counted and warned, never silent (the
-    // BUG-4 contract). The diff-tree pathspec matches ALL
+    // accounting contract). The diff-tree pathspec matches ALL
     // `.lex/extract/**.spo`, so a sidecar from an extractor this binary
     // doesn't know contributes nothing — that must be visible.
     let Some(relpath_str) = derive_source_document(sidecar_path) else {
@@ -1589,12 +1584,12 @@ fn resolve_sidecar_at(
         return Ok(HashSet::new());
     };
     let lines = reader.lines_at(commit, sidecar_path)?;
-    // ABSENT (or empty) sidecar = NO anchors (review-critical fix): the
-    // File rdf:type used to emit unconditionally even for the verified-
-    // empty set of a path absent at this commit — identical on both
-    // diff sides, so a file's anchor facts never diffed: a new file
-    // under-reported its events and a deletion never retracted its
-    // anchors. No sidecar lines, no facts of any kind.
+    // ABSENT (or empty) sidecar = NO anchors. If the File rdf:type were
+    // emitted even for the verified-empty set of a path absent at this
+    // commit, it would be identical on both diff sides and a file's
+    // anchor facts would never diff: a new file would under-report its
+    // events and a deletion would never retract its anchors. No sidecar
+    // lines, no facts of any kind.
     if lines.is_empty() {
         return Ok(HashSet::new());
     }
@@ -1893,7 +1888,7 @@ soul.Memory.category | hasValue | \n";
 
     #[test]
     fn gate_rejects_unknown_operator() {
-        // The dormant jsonl session extractor's shape must not pass.
+        // An operator outside the closed vocabulary must not pass.
         let errs = validate_sidecar_v1("session-abc123 | isA | session\n");
         assert_eq!(errs.len(), 1);
         assert!(errs[0].1.contains("closed vocabulary"));
@@ -1908,8 +1903,8 @@ soul.Memory.category | hasValue | \n";
 
     #[test]
     fn gate_accepts_both_link_forms_rejects_empty() {
-        // ONE link law (Rob-ruled 2026-08-08): targets are repo-root-
-        // relative; a historical leading `/` names the same path and is
+        // ONE link law (per goodlux): targets are repo-root-
+        // relative; a leading `/` names the same path and is
         // normalized at emit — the gate tolerates both, rejects only the
         // truly-broken (empty target).
         let errs = validate_sidecar_v1(
@@ -1933,13 +1928,13 @@ soul.Memory.category | hasValue | \n";
 
 
 
-    // ─── rename detection (Phase 2, 2026-04-11) ────────────────────────────
+    // ─── rename detection ──────────────────────────────────────────────────
 
 
 
 
 
-    // ─── git quoted path decoding (fixes QuotedDiffPath blind spot) ────────
+    // ─── git quoted path decoding ──────────────────────────────────────────
 
 
 
@@ -1948,7 +1943,7 @@ soul.Memory.category | hasValue | \n";
 
 
 
-    // ─── staged .md change parser (Phase 3 orphan cleanup) ────────────────
+    // ─── staged .md change parser (orphan cleanup) ────────────────────────
 
     #[test]
     fn parse_staged_empty_is_empty() {
@@ -2000,7 +1995,7 @@ soul.Memory.category | hasValue | \n";
 
     #[test]
     fn parse_staged_bulk_folder_rename() {
-        // Simulate the lowercase → capital proclamation rename wave:
+        // A whole folder recased from lowercase to capital:
         // every friend/*.md becomes Friend/*.md. The parser must emit
         // one Renamed entry per file, never collapse them.
         let raw = concat!(
@@ -2192,8 +2187,8 @@ mod pipe_value_shape_tests {
     #[test]
     fn value_containing_pipe_separator_is_still_three_fields() {
         // Walker pre-check must agree with the emitter's splitn(3): a value
-        // containing " | " is ONE value (adversarial finding 1d — these
-        // lines were silently dropped from history while query showed them).
+        // containing " | " is ONE value (a stricter pre-check would silently
+        // drop such lines from history while query still showed them).
         let line = "soul.Journal.title | hasValue | pipe | trick";
         let fields: Vec<&str> = line.splitn(3, " | ").collect();
         assert_eq!(fields.len(), 3);
@@ -2227,7 +2222,7 @@ mod name_status_parse_tests {
 
     #[test]
     fn spaces_and_unicode_in_paths_arrive_intact() {
-        // THE fix for adversarial 1c: -z paths are raw, never quote-mangled.
+        // -z paths are raw, never quote-mangled.
         let raw = "A\0.lex/extract/my note.md.fm.spo\0M\0.lex/extract/idea — draft.md.fm.spo\0";
         let (touched, _)= parse_name_status_z(raw);
         assert_eq!(touched, vec![

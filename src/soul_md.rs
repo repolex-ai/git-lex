@@ -1,7 +1,7 @@
 //! Root SOUL.md identity floor — soulId fill + self-heal.
 //!
-//! soulId = the BARE genesis (first-commit) sha (Rob + tr1p ruled
-//! 2026-08-01); the IRI `<ns>/Soul/<soulId>` is DERIVED, never stored.
+//! soulId = the BARE genesis (first-commit) sha (per goodlux and tr1pl3x);
+//! the IRI `<ns>/Soul/<soulId>` is DERIVED, never stored.
 //! The soul kit ships the template with an empty `soul.Soul.soulId:` line
 //! and a comment declaring this contract; git-lex owns the VALUE: fill it
 //! at init, self-heal it at kit-update — including correcting a WRONG
@@ -16,7 +16,7 @@ use std::fs;
 use std::path::Path;
 
 const SOUL_ID_KEY: &str = "soul.Soul.soulId";
-/// Every Thing carries its `.id` line (goodlux, 2026-08-28), and the save
+/// Every Thing carries its `.id` line (per goodlux), and the save
 /// gate requires it. A soul's is derived from the same first commit as its
 /// soulId, so git-lex writes it; the kit's template cannot.
 const SOUL_THING_ID_KEY: &str = "soul.Soul.id";
@@ -96,12 +96,13 @@ pub fn declare_username(root: &Path, username: &str) -> bool {
 /// Pure transform: the content with its `soul.Soul.id` line added or moved
 /// to the soul's username.
 ///
-/// A soul is addressed by its username (goodlux, 2026-11-19); `soulId`
+/// A soul is addressed by its username (per goodlux); `soulId`
 /// keeps the first commit. So the line is `<soul/Soul/{username}>` when the
 /// file declares a usable username, and `<soul/Soul/{first commit}>` for a
 /// soul that has not declared one yet. An existing line is rewritten in one
-/// case only: it holds the first-commit form this function wrote earlier
-/// and a username is now declared. Any other line is left exactly as it is.
+/// case only: it holds the first-commit form this function writes for a
+/// soul with no username, and a username is declared. Any other line is
+/// left exactly as it is.
 /// None when nothing changes, and when there is no well-formed frontmatter.
 fn with_thing_id(content: &str, sha: &str) -> Option<String> {
     let (fm, body) = crate::split_frontmatter(content);
@@ -129,7 +130,7 @@ fn with_thing_id(content: &str, sha: &str) -> Option<String> {
 }
 
 /// Pure transform: `.lex/repo.yml` with the three lines that say which
-/// store this is (goodlux, 2026-11-19). `username` follows SOUL.md, so a
+/// store this is. `username` follows SOUL.md, so a
 /// line that differs is corrected. `squad` and `visibility` are written
 /// only when absent: a line that is there is someone's answer. None when
 /// nothing changes.
@@ -149,7 +150,7 @@ fn with_store_lines(content: &str, squad: Option<&str>, username: &str) -> Optio
         None => add.push(want.clone()),
     }
     // `private`, `shared` or `public`, the words of subtexture:visibility.
-    // An earlier build wrote `personal` for the first.
+    // A file may still say `personal` for the first; it is rewritten.
     match find(&lines, "visibility") {
         Some(i) if lines[i] == "visibility: personal" => lines[i] = "visibility: private".to_string(),
         Some(_) => {}
@@ -348,7 +349,7 @@ pub fn require_soul_md(root: &Path) -> crate::Outcome {
 /// for a fill (empty or absent line).
 ///
 /// Rules, matching the extractor's frontmatter framing (the ONE shared
-/// fence parser, crate::split_frontmatter — review #9):
+/// fence parser, crate::split_frontmatter):
 /// - soulId line present: replace the value, PRESERVING any trailing
 ///   `# comment` (the kit template's "never type it by hand" warning
 ///   survives the fill). serde_yaml strips the comment at read time.
@@ -581,9 +582,8 @@ mod tests {
         );
     }
 
-    /// The bug this split exists to prevent: gating save's identity heal
-    /// behind `dry_run` was added and the FIRST version healed inside the
-    /// probe too — a `--dry-run` that rewrites the identity file. Preview and
+    /// The bug this split exists to prevent: a heal that runs inside the
+    /// probe too, so that `--dry-run` rewrites the identity file. Preview and
     /// heal must agree on WHAT needs fixing and disagree only on writing.
     #[test]
     fn preview_reports_the_same_drift_it_refuses_to_write() {

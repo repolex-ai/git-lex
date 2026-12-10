@@ -19,8 +19,8 @@ use crate::spo_events;
 use crate::{open_or_create_store, require_git_root, Failure, Outcome};
 
 /// Elapsed time per phase of one sync, printed as one line of the report
-/// so the daemon log carries the split (git-lex#44: on lUX a sync is
-/// 35 s and nothing said where).
+/// so the daemon log carries the split (#44: on a large repository a sync
+/// takes tens of seconds, and the total alone does not say where).
 pub struct PhaseClock {
     last: Instant,
     phases: Vec<(&'static str, std::time::Duration)>,
@@ -74,9 +74,9 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
 
 
     // Identity: resolve + record the genesis SHA ONCE per sync. Authority
-    // is repo.yml `genesis_sha:` (legacy `first_commit:` self-migrates);
-    // identity.yml still written for Pool's boot-skip until its read cuts
-    // over. IRIs no longer carry it — see git.rs Task-2 IRI families.
+    // is repo.yml `genesis_sha:` (a `first_commit:` key is migrated to it);
+    // identity.yml is also written, for a consumer that reads it at boot.
+    // IRIs do not carry the genesis SHA — see the IRI families in git.rs.
     crate::git::ensure_genesis_recorded();
     let store = match store_dir {
         None => open_or_create_store()?,
@@ -232,8 +232,8 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     println!("  {} now-view facts", fm_count);
     println!("Store: {}", store_shown.display());
 
-    // Spine refresh — every sync, every repo, no gate (Rob-ruled
-    // 2026-08-29). Kept AFTER the sync report: sync's own success is
+    // Spine refresh — every sync, every repo, no gate (per
+    // goodlux). Kept AFTER the sync report: sync's own success is
     // already printed, and any failure here demotes to a warning, so a
     // cache artifact can never fail or mask a sync.
     crate::export_spine::refresh_after_sync(&root, &store);
@@ -247,19 +247,19 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
 }
 
 fn gate_default_branch(root: &std::path::Path) -> Outcome {
-    // ══ DESIGN DECISION (Rob-ruled 2026-07-28): git-lex tracks the DEFAULT
-    // BRANCH, full stop. The semantic history is the history of the project
+    // ══ DESIGN DECISION (per goodlux): git-lex tracks the DEFAULT
+    // BRANCH only. The semantic history is the history of the project
     // as a whole — branches earn their place in it by merging, which is
-    // what git branches are for. This deliberately breaks from "track
-    // whatever git state you're in":
-    //   - "what is true now" is never ambiguous (no branch-dependent state);
+    // what git branches are for. This deliberately does not track
+    // whatever git state the working tree is in:
+    //   - what is true now is never ambiguous (no branch-dependent state);
     //   - the resume point can never be poisoned by commits from refs the
-    //     walk never visits (the silent-skip failure the adversarial review
-    //     demonstrated);
+    //     walk never visits, which would make a later sync silently skip
+    //     commits;
     //   - the model fits in one sentence for the docs.
-    // NOT-CHOSEN alternative, recorded for future revisiting: per-branch
+    // NOT-CHOSEN alternative: per-branch
     // walking with an ancestor-filtered resume (one extra git call). It
-    // prevents the skip bug but NOT the deeper ambiguity — after syncing
+    // prevents the silent skip but NOT the deeper ambiguity — after syncing
     // two diverged branches, the base layer reflects whichever synced
     // last. If real branch-tracking demand appears, that ambiguity is the
     // problem to solve first.
@@ -346,10 +346,10 @@ pub fn synced_marker(store: &Store) -> Option<String> {
     }
     // A store last written by a build without the synced-to statement: the
     // newest commit ordinal says where it got to.
-    // Whatever graph holds it: gitlexd calls this for every soul it serves,
-    // and a graph's name now depends on whose store it is. Naming the
-    // commits graph of the process's own repo found nothing in any other
-    // soul's store, so gitlexd reported them all as never synced.
+    // Whatever graph holds it: gitlexd calls this for every repository it
+    // serves, and a graph's name depends on whose store it is. Naming the
+    // commits graph of the process's own repo would find nothing in any
+    // other store, and gitlexd would report them all as never synced.
     let q = format!(
         "SELECT ?sha WHERE {{ GRAPH ?g {{ \
            ?c <{SYNC_MARKER_PREDICATE}> ?o ; \
@@ -481,9 +481,9 @@ pub fn build_history_into(dir: &std::path::Path, at: Option<&str>) -> Outcome<St
 
     // ─── Materialize the now VIEW ───
     // NamedGraph/now = the one graph's base layer (current facts), copied
-    // out as a standalone graph each sync. This is a VIEW in the ruled sense
-    // ("'now' is a view — a query, OR A MATERIALIZED GRAPH, derived from the
-    // one graph"): derived, disposable, rebuilt every sync, never edited.
+    // out as a standalone graph each sync. It is a VIEW (a materialized
+    // graph derived from the one graph, where a query would also do):
+    // derived, disposable, rebuilt every sync, never edited.
     // It exists so downstream consumers (Syrinx, viz, agents) can query
     // current state as plain triples without filtering event machinery.
 
@@ -594,7 +594,7 @@ mod file_dates_tests {
 /// for every document whose file the commits after `from` touched (every
 /// commit, when `from` is None). The dates are the commits' own, so a
 /// document needs no date line and a change to its text alone still counts
-/// (goodlux, 2026-11-22). One `git log` for the range: a save of one commit
+/// (per goodlux). One `git log` for the range: a save of one commit
 /// reads one commit.
 ///
 /// The date goes on the Thing the file expresses (whatever names the file
@@ -684,7 +684,7 @@ fn write_document_dates(store: &Store, root: &std::path::Path, from: Option<&str
 
 /// The sync marker: git2 commit ordinals in the commits graph.
 ///
-/// Nothing is stored to say how far a sync got (goodlux-ruled) — the
+/// Nothing is stored to say how far a sync got (per goodlux) — the
 /// persisted commit data IS the marker. Every reader that asks "is this
 /// store synced, and to where?" keys on the ordinal: the fast path, the
 /// resume point, and the spine's newest-synced-commit. So a rebuild that
@@ -720,7 +720,8 @@ fn diffed_git_graph_iris() -> [String; 4] {
 /// known to be what the store holds ([`previous_git_layer`]). The
 /// difference is then taken between the two texts, line by line; without
 /// it, the store's diffed graphs are read back and compared quad by quad,
-/// about 2 s on lUX's 417k git quads against milliseconds for the text.
+/// which takes seconds at a few hundred thousand git quads against
+/// milliseconds for the text.
 ///
 /// Stale quads go first, in one transaction, then everything new in one
 /// bulk text load (the per-quad transaction path is several times slower
@@ -1134,8 +1135,8 @@ fn drop_foreign_graphs(store: &Store) {
 }
 
 /// The store says what its own named graphs are: one description per graph,
-/// in the unnamed graph, which holds nothing else (subtexture/docs/stack,
-/// named graph descriptions, goodlux 2026-11-19). The description's subject
+/// in the unnamed graph, which holds nothing else but the statements about
+/// the store itself (per goodlux). The description's subject
 /// is the graph's name. Its class says what the graph is; the store does no
 /// inference, so the parent class is stated too. A query with no GRAPH sees
 /// the graphs typed `git-lex:CurrentGraph`, and a query inside one typed
@@ -1236,8 +1237,8 @@ fn git_default_branch(root: &std::path::Path) -> String {
 }
 
 /// Resolve `dev_history_horizon:` (a DATE in repo.yml) to the first commit
-/// after it. DEV-ONLY: a stopgap so the ~10 squad repos that predate the
-/// v1 data rules can exclude their pre-spec development history from the
+/// after it. DEV-ONLY: a stopgap so a repository that predates the
+/// v1 data rules can exclude its earlier development history from the
 /// graph without touching git. Normal repos never set this. The first
 /// walked commit diffs against the EMPTY tree, so the whole tree asserts
 /// as of the horizon — untouched old documents keep their facts; only the
@@ -1253,8 +1254,8 @@ fn resolve_dev_horizon(root: &std::path::Path) -> Option<String> {
 
 /// The first commit on HEAD's line at or after 00:00:00 (local time) on
 /// `date`. Git reads a BARE date as that date at the CURRENT time of day, so
-/// `--after 2026-05-29` run at 17:00 skips that day's morning commits and
-/// the horizon moved with the clock (#24). The midnight is spelled out
+/// `--after <date>` run at 17:00 skips that day's morning commits and
+/// the horizon would move with the clock (#24). The midnight is spelled out
 /// unless the value already carries a time.
 fn first_commit_on_or_after(root: &std::path::Path, date: &str) -> Option<String> {
     let after = if date.contains(':') {
@@ -1277,7 +1278,7 @@ fn first_commit_on_or_after(root: &std::path::Path, date: &str) -> Option<String
 
 #[cfg(test)]
 mod failure_path_tests {
-    //! Error paths that used to end the process (#33), now returned.
+    //! Error paths return a failure instead of ending the process (#33).
     use super::*;
 
     fn git(dir: &std::path::Path, args: &[&str]) {
@@ -1356,8 +1357,8 @@ mod dev_horizon_tests {
 
     /// Two commits on the horizon date, one just after midnight and one just
     /// before the next. Whatever time of day this test runs, the horizon is
-    /// the early one. With a bare date it was the early one only when the
-    /// test ran before 00:30.
+    /// the early one. With a bare date it would be the early one only when
+    /// the test ran before 00:30.
     #[test]
     fn horizon_is_the_days_first_commit_at_any_time_of_day() {
         let dir = std::env::temp_dir().join(format!("gitlex-horizon-{}", std::process::id()));
@@ -1688,10 +1689,10 @@ mod diffed_git_load_tests {
         }
     }
 
-    /// The file tree is one graph addressed by path (goodlux, 2026-10-03):
+    /// The file tree is one graph addressed by path (per goodlux):
     /// a commit that changes one file rewrites that file's entry only, the
-    /// store still ends exactly as a reload leaves it, and a store from
-    /// before the change loses its per-commit `filetree/<sha>` graph.
+    /// store still ends exactly as a reload leaves it, and a store that
+    /// holds a per-commit `filetree/<sha>` graph loses it.
     #[test]
     fn file_tree_updates_by_path() {
         let (c, ft) = (g("commits"), g("filetree"));

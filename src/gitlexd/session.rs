@@ -1,6 +1,6 @@
 //! Which soul a `git lex query` belongs to.
 //!
-//! The rule (goodlux, 2026-09-22): a query is tied to the soul the agent's
+//! The rule (per goodlux): a query is tied to the soul the agent's
 //! session started in. The agent passes nothing, sets nothing and cannot
 //! change it through ordinary means. So the answer comes from the process
 //! that started the session, not from the shell's current directory:
@@ -11,8 +11,8 @@
 //!    `/proc/<pid>/cwd` on Linux.
 //! 2. Under Antigravity there is no such variable. The harness marks its
 //!    shells with `ANTIGRAVITY_CONVERSATION_ID`, and the harness process
-//!    (`agy`) is an ancestor of the shell (its direct parent when read on
-//!    2026-11-15, agy 1.5.5). The nearest ancestor named `agy` is taken, and
+//!    (`agy`) is an ancestor of the shell (its direct parent in agy
+//!    1.5.5). The nearest ancestor named `agy` is taken, and
 //!    its working directory is the soul home.
 //! 3. With no harness marker (a person at a terminal), the process that
 //!    started the session is the shell, and its working directory is this

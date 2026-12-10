@@ -9,15 +9,15 @@
 //!   class    https://repolex.ai/ontology/git-lex/git2/Commit
 //!   instance https://repolex.ai/git-lex/git2/Commit/<sha>
 //!
-//! This module replaces the shell-out `generate_git_nquads` (old `git:` vocab,
-//! retired): library reads instead of parsing porcelain text — no subprocess,
-//! no PATH/locale dependence, no text-format drift.
+//! The repository is read through the library, not by running `git` and
+//! parsing porcelain text — no subprocess, no PATH/locale dependence, no
+//! text-format drift.
 //!
-//! ONE-producer contract (Rob-ruled): this function feeds BOTH `git lex query`
+//! ONE-producer contract (per goodlux): this function feeds BOTH `git lex query`
 //! (serialized to the caller) and sync (loaded into oxigraph). Byte-same
 //! output, two sinks — the surfaces can never drift.
 //!
-//! Layers emitted, and their named graphs (same graph names as the old layer):
+//! Layers emitted, and their named graphs:
 //!   repo             — the managed-repo node (git-lex:Repo ⊑ git2:Repository,
 //!                      genesisSha + repo.yml facts per git-lex.ttl v0.6)
 //!   commits          — git2:Commit + per-commit git2:Signature records, for
@@ -25,17 +25,17 @@
 //!   refs             — git2:Branch / git2:Tag
 //!   filetree         — git2:IndexEntry per file at HEAD + git2:Blob nodes
 //!
-//! Signature records are PER COMMIT (Rob-ruled: git2's exact structure; no
+//! Signature records are PER COMMIT (per goodlux: git2's exact structure; no
 //! invented person-node dedup — an authors rollup, if ever wanted, is a
 //! derived view). A Signature's identity is its owning commit + role, so its
 //! IRI derives as git2/Signature/<sha>-author | -committer.
 //!
 //! NOT emitted here (deliberately):
-//!   - Changesets — ruled dead 2026-07-20 (the one graph subsumes them).
+//!   - Changesets — the one graph subsumes them.
 //!   - DiffDelta/BlameHunk/IndexEntry-at-every-commit — declared in git2.ttl
-//!     (legit library types, kept per Rob's trim rule) but not persisted.
-//!   - The old layer's language tags + blame author strings — invented,
-//!     write-only, consumer-less; killed at the git2 cutover (Rob-ruled).
+//!     (real library types) but not persisted.
+//!   - Language tags and blame author strings — not git2 library values,
+//!     and nothing consumes them (per goodlux).
 
 use crate::git::graph_uri;
 use crate::nquad::{nq_escape, uri_encode_path};
@@ -59,7 +59,7 @@ const XSD_BOOLEAN: &str = "http://www.w3.org/2001/XMLSchema#boolean";
 /// e.g. `2026-07-19T14:08:37-07:00`.
 ///
 /// This computes `git2:xsdDateTimeDerived` — the ONE derived (non-library)
-/// value in the git2 vocabulary, and its name carries that status (Rob-ruled,
+/// value in the git2 vocabulary, and its name carries that status (per goodlux,
 /// git2.ttl v0.2.0). The raw pair (`git2:seconds`/`git2:offsetMinutes`) is
 /// what git itself stores; this conversion exists because every consumer of
 /// the graph sorts and filters on time, and xsd:dateTime is what SPARQL
@@ -94,15 +94,15 @@ pub fn git2_time_to_datetime(seconds: i64, offset_minutes: i32) -> String {
     )
 }
 
-/// Percent-encode a path for use as an IRI tail segment (same policy as the
-/// old layer's `uri_encode_path`: keep `/`, encode spaces + reserved chars).
+/// Percent-encode a path for use as an IRI tail segment (the policy of
+/// `uri_encode_path`: keep `/`, encode spaces + reserved chars).
 fn encode_path(path: &str) -> String {
     uri_encode_path(path)
 }
 
 /// Emit one Signature record: the per-commit value object, exactly as git2
 /// models it. `role` is "author" or "committer" (the two accessors on Commit).
-/// IRI shape (Rob-ruled 2026-07-21, final): Signature/<full-40-sha>-<role> —
+/// IRI shape (per goodlux): Signature/<full-40-sha>-<role> —
 /// the FULL commit sha, no truncation, so the segment matches the Commit IRI
 /// exactly and the join is obvious. Two nodes per commit always, even when
 /// author and committer are byte-identical values.
@@ -123,9 +123,10 @@ fn emit_signature(
         && !email.is_empty() {
             nq.push_str(&format!("{su} <{GIT2_NS}email> \"{}\" {graph} .\n", nq_escape(email)));
         }
-    // Time (git2.ttl v0.2.0, Rob-ruled): the raw pair is library-native (what
+    // Time (git2.ttl v0.2.0, per goodlux): the raw pair is library-native (what
     // git stores in the commit bytes); the dateTime is git-lex's DERIVATION
-    // and its property name says so. git2:when is retired — never emit it.
+    // and its property name says so. git2:when is not in the vocabulary —
+    // never emit it.
     let when = sig.when();
     nq.push_str(&format!(
         "{su} <{GIT2_NS}seconds> \"{}\"^^<{XSD_INTEGER}> {graph} .\n",
@@ -190,7 +191,7 @@ pub fn emit_git2_nquads_at(nq: &mut impl NqSink, head: Option<&str>) {
     };
 
     // ---- repo graph: the ONE managed-repository node --------------------
-    // git-lex.ttl v0.6 (kit-base 0bf10d7, Rob-ruled): git-lex:Repo ⊑
+    // git-lex.ttl v0.6 (per goodlux): git-lex:Repo ⊑
     // git2:Repository — the node carries BOTH types; its IRI derives from
     // the genesis sha (the repo's stable identity). One property per
     // repo.yml key (snake_case key → camelCase property). `first_commit` is
@@ -246,14 +247,14 @@ pub fn emit_git2_nquads_at(nq: &mut impl NqSink, head: Option<&str>) {
                             nq_escape(val)
                         ));
                     }
-                    "first_commit" => {} // legacy duplicate of genesisSha (computed) — ignored by ruling
-                    "genesis_sha" => {} // duplicate of genesisSha (computed) — ignored by ruling
+                    "first_commit" => {} // duplicate of genesisSha (computed) — ignored
+                    "genesis_sha" => {} // duplicate of genesisSha (computed) — ignored
                     "dev_history_horizon" => {} // CONFIG, not a fact (dev-only walk stopgap) — never emitted
-                    "link_semantics" => {} // RETIRED wikilink-era key, still in old repo.ymls — never emitted
+                    "link_semantics" => {} // unused key that some repo.yml files still carry — never emitted
                     "optional_kits" => current_list = Some("optionalKit"),
                     // Which harnesses this repository is set up for:
                     // configuration git-lex reads, not a fact about the
-                    // Repo node (goodlux, 2026-11-22).
+                    // Repo node (per goodlux).
                     "substrates" => {}
                     "name" | "kit" | "version" | "agent_name" | "agent_email" | "created" => {} // known key, empty value
                     // Which store this is. They decide the store's root and
@@ -269,7 +270,7 @@ pub fn emit_git2_nquads_at(nq: &mut impl NqSink, head: Option<&str>) {
     }
 
     // ---- commits graph: the commits on HEAD's line, exactly the commits the
-    // history walk covers (goodlux, 2026-10-03: main only, no branches).
+    // history walk covers (per goodlux: main only, no branches).
     // Other branches, tags and remote-tracking refs stay out: a commit that
     // `git fetch` brought in would otherwise carry an ordinal, and so read
     // as synced, before any walk covered it. ------------------------------
@@ -294,7 +295,7 @@ pub fn emit_git2_nquads_at(nq: &mut impl NqSink, head: Option<&str>) {
             let cu = format!("<{}>", git2_uri(&format!("Commit/{sha}")));
             nq.push_str(&format!("{cu} {RDF_TYPE} <{GIT2_NS}Commit> {graph} .\n"));
             nq.push_str(&format!("{cu} <{GIT2_NS}id> \"{sha}\" {graph} .\n"));
-            // git2:ordinalDerived (git2.ttl v0.3.0, Rob-ruled): DERIVED — git
+            // git2:ordinalDerived (git2.ttl v0.3.0, per goodlux): DERIVED — git
             // does not number commits. The position in the topological walk,
             // stamped at generation; the ordering authority for
             // latest-event-wins, where author dates can tie or lie.
@@ -345,8 +346,8 @@ pub fn emit_git2_nquads_at(nq: &mut impl NqSink, head: Option<&str>) {
         if let Ok(refs) = repo.references_glob("refs/tags/*") {
             for r in refs.flatten() {
                 let (Some(refname), Some(short)) = (r.name(), r.shorthand()) else { continue };
-                // Peel annotated tags to the commit they ultimately point at
-                // (matches the old layer, which listed tags by target commit).
+                // Peel annotated tags to the commit they ultimately point at,
+                // so a tag's target is always a commit.
                 let Ok(target) = r.peel_to_commit() else { continue };
                 let tu = format!("<{}>", git2_uri(&format!("Tag/{}", encode_path(short))));
                 nq.push_str(&format!("{tu} {RDF_TYPE} <{GIT2_NS}Tag> {graph} .\n"));
@@ -366,8 +367,8 @@ pub fn emit_git2_nquads_at(nq: &mut impl NqSink, head: Option<&str>) {
     // staging index.) Only HEAD's tree is ever kept, so neither the graph
     // name nor an entry's address carries the commit: an entry is addressed
     // by its path, and a sync rewrites only the files that changed. Which
-    // commit the tree belongs to is HEAD's `git2:file` links (goodlux,
-    // 2026-10-03). -------------------------------------------------------
+    // commit the tree belongs to is HEAD's `git2:file` links (per
+    // goodlux). ----------------------------------------------------------
     if let Some(head_oid) = head_oid {
             let head_sha = head_oid.to_string();
             let graph = format!("<{}>", graph_uri("filetree"));
@@ -549,10 +550,9 @@ mod tests {
             for term in line.split_whitespace() {
                 // Only real IRI tokens. Splitting on whitespace also chops up
                 // LITERALS — and commit messages are literals, so a commit
-                // whose text happens to quote an ontology IRI used to read as
-                // an emitted term and fail this guard. It caught its own
-                // author: the #104 commit message quotes
-                // `<…/ontology/git-lex/title>` in prose. An IRI token opens
+                // whose text happens to quote an ontology IRI in prose (such
+                // as `<…/ontology/git-lex/title>`) would read as an emitted
+                // term and fail this guard. An IRI token opens
                 // with `<` AND closes with `>`; prose that merely starts that
                 // way does not.
                 if !(term.starts_with('<') && term.ends_with('>')) {

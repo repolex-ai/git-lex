@@ -22,7 +22,7 @@ use git_lex::ontology::{self, get_kit_types};
 use crate::shacl::build_shacl_shapes;
 use crate::BASE_KIT;
 
-// Base ontologies (git.ttl, fm.ttl, lex.ttl) are no longer embedded in the
+// Base ontologies (git.ttl, fm.ttl, lex.ttl) are not embedded in the
 // binary. They ship in the base kit scaffold at scaffold/.lex/ontology/ and
 // are installed to .lex/ontology/ by the scaffold installer during init.
 // Kit ontologies are fetched from GitHub at init time — no embedded fallback.
@@ -238,8 +238,8 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     // These are the per-soul LOCAL state of the three Subtexture engines (Pool,
     // CoPIA, Weave) — index stores, embeddings, media roots — that must never be
     // committed. Pushed by git-lex so souls don't hand-maintain it and miss a new
-    // dir (the leak: lUX committed 155 .pool/ files, W4R3Z 11 Pool/oxigraph/, both
-    // because their hand-written .gitignore predated .pool/). Idempotent.
+    // dir: a hand-written .gitignore that predates an engine's dir lets that
+    // engine's local files be committed. Idempotent.
     git_lex::kit::ensure_engine_gitignore(&root);
 
     // repo.yml — create if missing, otherwise update the kit: field to
@@ -380,15 +380,14 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
         // Future: Gemini, OpenAI Codex, etc. — stub those as needed after
         // researching how each model's CLI handles per-project identity.
 
-        // Per-substrate identity injection through the ONE shared gate
-        // (review #11). Souls are portable across machines via git, so
-        // identity travels with the repo — committed to a substrate-
-        // specific config file. This copy of the gate used to skip in
-        // TOTAL silence when no agent_name was collected (empty enter,
-        // scripted init, kit.yml without the prompt) — the exact
-        // well-dressed-dead class #67 fixed in kit-add/kit-update while
-        // this third copy kept it. An empty collection now falls back to
-        // repo.yml, and the no-name-anywhere case warns loudly inside.
+        // Per-substrate identity injection through the ONE shared gate.
+        // Souls are portable across machines via git, so identity travels
+        // with the repo — committed to a substrate-specific config file.
+        // The gate must not skip in silence when no agent_name was
+        // collected (empty enter, scripted init, kit.yml without the
+        // prompt), which would leave a repo that looks set up and is not
+        // (#67): an empty collection falls back to repo.yml, and the
+        // no-name-anywhere case warns loudly inside.
         let agent_name = vars.get("agent_name").cloned().unwrap_or_default();
         harness::run_substrate_setup(
             &root,
@@ -458,9 +457,7 @@ fn closing_message(r: &Report) -> String {
     )
 }
 
-// ─── init steps (extracted from cmd_init — review #12: the 582-line
-// single function was the longest in the crate, and these seams were
-// already delimited as anonymous blocks) ─────────────────────────────
+// ─── init steps: the parts of cmd_init, one function each ─────────────
 
 /// init step: fetch and install the base kit (always) plus the domain
 /// kit (when different). Any fetch failure aborts init — partial kit
@@ -627,9 +624,9 @@ fn ask(label: &str, suggested: Option<&str>, flag: &str, usable: fn(&str) -> boo
     }
 }
 
-/// init step: create repo.yml if missing (three keys: name/kit/created —
-/// the wikilink-era `link_semantics` fence is fully retired, one link
-/// law, Rob-ruled 2026-08-08), or rewrite just the `kit:` line of an
+/// init step: create repo.yml if missing (three keys: name/kit/created;
+/// there is one link law, so no `link_semantics` key, per goodlux), or
+/// rewrite just the `kit:` line of an
 /// existing one so a re-init with --kit X rebinds without touching any
 /// other field.
 fn write_repo_yml(repo_yml_path: &std::path::Path, root: &std::path::Path, kit_spec: &str) -> Outcome {
@@ -665,8 +662,8 @@ fn write_repo_yml(repo_yml_path: &std::path::Path, root: &std::path::Path, kit_s
 
 /// init step: create the kit's class folders (gated per class on the
 /// shared foldered-AND-not-deprecated predicate, #74). Reads kit.yml
-/// "install folders" / "folder base" ("createTypeFolders" is the legacy
-/// pre-migration key).
+/// "install folders" / "folder base" ("createTypeFolders" is an older
+/// spelling of the first key that a kit.yml may still carry).
 fn create_class_folders(kit_name: &str, root: &std::path::Path) {
     let create_folders = kit_config_bool(kit_name, "install folders", false)
         || kit_config_bool(kit_name, "createTypeFolders", false);
@@ -863,9 +860,9 @@ fn bind_new_soul(root: &std::path::Path) {
 }
 
 /// init step: genesis identity. Records genesis_sha in repo.yml through
-/// git.rs, the ONE authority (review #10 — the inline copy this replaces
-/// broke multi-root repos into invalid YAML that warn-discarded the whole
-/// repo.yml), fills soul.Soul.soulId in SOUL.md (#29), and commits both
+/// git.rs, the ONE authority (a second writer here could turn a multi-root
+/// repo's repo.yml into invalid YAML, which discards the whole file with a
+/// warning), fills soul.Soul.soulId in SOUL.md (#29), and commits both
 /// as "git lex identity" — loudly on failure (#50): identity is the
 /// anchor engines join on.
 fn record_identity(root: &std::path::Path, repo_yml_path: &std::path::Path) -> Outcome {
@@ -894,7 +891,7 @@ fn record_identity(root: &std::path::Path, repo_yml_path: &std::path::Path) -> O
                 let _ = Command::new("git").args(["add", p]).status();
             }
             // Identity is the anchor engines (Pool) join on — a failed
-            // commit here must not exit 0 silently (review #50). The data
+            // commit here must not exit 0 silently (#50). The data
             // survives on disk and sync/kit-update self-heal the content,
             // but the user has to know it's riding uncommitted.
             let committed = git_lex::identity::git_commit(git_lex::identity::session_signer().as_ref())

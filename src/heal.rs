@@ -1,14 +1,14 @@
-//! Markdown link healing (Rob-ruled 2026-08-14, lifecycle spec ruling 1):
-//! "if a file moves, markdown links move with it. This is work the agent
-//! would have to do anyway — git-lex does it, at save time, in the same
-//! commit, every edited file named."
+//! Markdown link healing (per goodlux): if a file moves, the markdown links
+//! that point at it move with it. The agent would have to do this work
+//! anyway, so git-lex does it at save time, in the same commit, naming
+//! every file it edits.
 //!
 //! Runs inside `git lex save` after staging: staged RENAMES of .md files
 //! (git's own -M detection — no parallel manifest, the rename map IS git's)
 //! become a rewrite pass over every tracked .md file. Each inline link
 //! destination is resolved EXACTLY the way the extractor resolves it
 //! (fragment-strip, percent-decode, normalize against the linking file's
-//! directory — one resolution policy, the A5 law); a destination that
+//! directory — one resolution policy); a destination that
 //! resolves to a renamed file's OLD path is rewritten to the new path in
 //! CANONICAL root-relative form (`/Soul/Note/x.md` — the full-path law),
 //! fragment preserved. Edited files are re-staged so the heal lands in the
@@ -22,7 +22,7 @@
 //!   outbound links — the canonical form — survive any move untouched,
 //!   and same-directory renames leave sibling-relative links resolvable).
 //! - Structural references (frontmatter `<namespace/Class/id>`) are NEVER
-//!   healed — Rob-ruled: ids don't follow filenames; the filename↔id gate
+//!   healed (per goodlux): ids don't follow filenames; the filename↔id gate
 //!   owns that boundary.
 
 use std::path::Path;

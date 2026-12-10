@@ -9,9 +9,9 @@
 //! No flags, no config file. The souls come from `~/.lex/repos.json`, which
 //! every git-lex run writes; the port is fixed (git_lex::gitlexd::PORT); the
 //! log is `~/.lex/logs/gitlexd.log`. Process control follows pand: a
-//! terminal starts the daemon and owns it, there is no launchd job
-//! (goodlux removed pand's on 2026-09-04 after two ran at once), and start
-//! and stop leave exactly one or zero running.
+//! terminal starts the daemon and owns it, there is no launchd job (a job
+//! that restarts the daemon can leave two running at once; per goodlux),
+//! and start and stop leave exactly one or zero running.
 //!
 //! `gitlexd worker <path>` is the daemon's own sync worker (one process per
 //! sync, working directory set to the soul); it is not for typing by hand.

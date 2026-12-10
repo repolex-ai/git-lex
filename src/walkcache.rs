@@ -1,9 +1,9 @@
 //! The working-tree walk cache — the incremental half of sync (§4.3 of the
-//! incremental-sync spec, Rob-approved 2026-08-26 "yes for the 10th time").
+//! incremental-sync spec, per goodlux).
 //!
-//! Every walk used to read, YAML-parse, tree-sitter-parse and quad-emit
-//! EVERY document in the repo. Measured at two scales before building
-//! (the ratio lesson): on W4R3Z parse dominates 23:1, on lUX parse and
+//! An uncached walk reads, YAML-parses, tree-sitter-parses and quad-emits
+//! EVERY document in the repo. On a small repository parsing dominates
+//! that cost (about 23:1 over emitting), but on a large one parse and
 //! emit split nearly 1:1 — so a cache that skipped only parsing would
 //! capture half the win at exactly the scale that matters. This cache
 //! therefore stores the finished product: each file's exact N-Quads
@@ -44,16 +44,17 @@
 //!     from). Identified by a fingerprint of the sources it was built from
 //!     (build.rs), shared by `git-lex` and `gitlexd`: keyed on the
 //!     executable file instead, a save and a sync — two different programs
-//!     — threw away each other's cache every time (#51).
+//!     — would throw away each other's cache every time (#51).
 //!
 //! Either gate changes → the context hash changes → the whole cache is
 //! invalid → full walk, exactly the uncached behavior.
 //!
 //! **The document existence set is a partial gate.** A link fact exists
 //! only while its target exists, so an add, delete or rename changes OTHER
-//! files' output. It used to be a total gate, and since almost every save
-//! on a large soul adds a file, the cache almost never loaded: lUX re-read
-//! all 13,000 documents on every save. Now the cache keeps the file list
+//! files' output. It is not a total gate, because almost every save on a
+//! large repository adds a file: as a total gate the cache would almost
+//! never load, and every save would re-read every document. Instead the
+//! cache keeps the file list
 //! it was built against (`files.tsv`, its hash in the manifest header), and
 //! a file that came or went invalidates only the documents whose bytes
 //! mention its name. Every way a document can reach another one by path —
@@ -71,8 +72,8 @@
 //! warning fires at the save that writes the key and at every edit after.)
 //!
 //! **Escape hatch:** `GIT_LEX_FULL_WALK=1` forces the full walk and
-//! rebuilds the cache — also the receipt instrument: full-vs-cached output
-//! must be byte-identical.
+//! rebuilds the cache. It is also how the cache is checked: full-walk and
+//! cached output must be byte-identical.
 
 use std::collections::HashMap;
 use std::fs;
@@ -249,8 +250,8 @@ fn reference_needle(rel: &str) -> Option<String> {
 
 /// The names of documents that came or went, matched in one pass over a
 /// document's text however many there are. One substring search per name
-/// made a commit adding thousands of documents cost names × documents
-/// (stress test, #51: 15 s of a 42 s sync at 30,000 documents).
+/// would make a commit adding thousands of documents cost names × documents
+/// (#51: about a third of a sync at 30,000 documents).
 pub struct ChangedNames(Option<aho_corasick::AhoCorasick>);
 
 impl ChangedNames {
@@ -494,18 +495,16 @@ impl WalkCache {
 
     /// Delete fragment files whose document was not seen this run.
     ///
-    /// THE GHOST BUG (@w4r3z-pool, @spacegoat, @w4r3z-pan and @nug3 all found
-    /// it within an hour, 2026-08-27). Deleting a document removed its source
-    /// and its `.lex/extract/` sidecar, but its fragment under
-    /// `walkcache/frag/` survived — and the deleted document went on answering
-    /// queries. Reproduced in isolation: fragment present, file absent -> 6
-    /// triples for a document that does not exist; move the fragment aside ->
-    /// 0; put it back -> 6 again.
+    /// Deleting a document removes its source and its `.lex/extract/`
+    /// sidecar, but not its fragment under `walkcache/frag/`. A fragment
+    /// left behind keeps answering queries for a document that does not
+    /// exist: the fragment alone, with no file, is enough to produce its
+    /// triples.
     ///
-    /// Why it mattered more than tidiness: it defeated the ONLY available
-    /// dangling-reference check, and in the reassuring direction. A reference
-    /// pointing at a DELETED document read as perfectly resolved, so the one
-    /// workaround the fleet had for the missing existence check quietly lied.
+    /// This matters more than tidiness: a leftover fragment defeats the
+    /// dangling-reference check, and in the reassuring direction. A
+    /// reference pointing at a DELETED document would read as perfectly
+    /// resolved.
     ///
     /// `self.fresh` is every document this run saw — `hit()` and `store()` both
     /// record into it — so anything on disk and not in it is a document that no
@@ -607,20 +606,17 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// THE GHOST BUG. A document's fragment must not outlive the document.
+    /// A document's fragment must not outlive the document.
     ///
-    /// Found within an hour by @w4r3z-pool, @spacegoat, @w4r3z-pan and @nug3,
-    /// four seats, four routes. @nug3's reduction was the cleanest: delete a
-    /// COMMITTED, clean file and the query returns the identical triple count —
-    /// no save involved. The live view was additive-only. Additions propagated
-    /// immediately; removals never did.
+    /// The smallest case: delete a COMMITTED, clean file, with no save
+    /// involved. If the fragment stayed, a query would return the identical
+    /// triple count, and the live view would be additive-only: additions
+    /// would propagate immediately and removals never.
     #[test]
     fn deleting_a_document_removes_its_fragment() {
-        // Its own root, uniquified by clock as well as pid: the shared helper
-        // keys only on process id, and under the full suite this test collided
-        // with a sibling and died in create_dir_all. A test that passes alone
-        // and fails in the suite is not a flaky test, it is a shared-state bug
-        // in the fixture.
+        // Its own root, made unique by clock as well as pid: the shared helper
+        // keys only on process id, so under the full suite this test could
+        // collide with a sibling and fail in create_dir_all.
         let root = std::env::temp_dir().join(format!(
             "glx-walkcache-prune-{}-{}",
             std::process::id(),
@@ -672,7 +668,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    /// A document that came or went no longer throws the cache away: the
+    /// A document that came or went does not throw the cache away: the
     /// cache loads, and names what changed, so only the documents that
     /// mention it are extracted again.
     #[test]
