@@ -23,6 +23,10 @@ No flags and no configuration file. The repositories come from
 it runs in; the port is 7880; the log is `~/.lex/logs/gitlexd.log`. There
 is no launchd job.
 
+A repository listed in `~/.config/subtexture/stores.toml`, the list the
+whole Subtexture stack shares, is held as well. `git lex init` adds the
+repository to both lists, and `git lex uninit` takes it out of both.
+
 There is never more than one. gitlexd takes its port before it opens any
 store, and the operating system lets exactly one process listen on a port,
 so a second copy, however it was started, exits at once with "gitlexd is
@@ -79,9 +83,9 @@ them is listed but cannot be addressed until it has both.
 | `GET /git-lex/<squad>/<username>/paths` | Every file at the synced commit, read from git: `[{"path": "Notes/x.md", "born": 12, "commits": 3}]`. `born` is the `ord` of the first commit that touched the path and `commits` how many did. Renames are not followed: a moved file is born at its new path. |
 | `GET /git-lex/<squad>/<username>/link-birthdays` | Every link between two things the repository has held, with the `ord` of the commit it first appeared in: `[{"from": "<iri>", "predicate": "<iri>", "target": "<iri>", "born": 12}]`. Read from the history graph, which gitlexd builds the first time this is asked; until it is ready the answer is `202 {"building": true}`, so ask again. |
 | `DELETE /git-lex/<squad>/<username>` | Drop the store: close it and stop watching the repository. `git lex nuke` sends this before deleting `.lex/`. A store whose `.lex/` vanishes by any other hand is dropped by the watcher on its own. |
-| `GET /git-lex/stores` | Every store gitlexd holds: `squad`, `username`, `base` (the address everything in the store starts with), `folder`, `as_of`, and its sync state and errors. |
+| `GET /git-lex/stores` | Every store gitlexd holds, as a JSON list with one object per store: `org`, `store`, `squad`, `username`, `base` (the address everything in the store starts with), `folder`, `as_of`, and its sync state and errors. |
 | `GET /git-lex/health` | gitlexd is up; uptime, pid, number of stores. |
-| `GET /git-lex/whoami` | Who gitlexd takes the caller to be, from the `Authorization: Bearer` token it sent (the one `git lex identity token` prints). `git lex query` sends it on every query. gitlexd reads it and refuses nobody for it yet. |
+| `GET /git-lex/whoami` | Who gitlexd takes the caller to be, from the `Authorization: Bearer` token it sent (the one `git lex identity token` prints). `git lex query` sends it on every query. `enforcing` says whether the answer decides what the caller may do; see "Who may ask". |
 
 ```bash
 curl -X POST http://127.0.0.1:7880/git-lex/7r1pl3f0rc3/w4r3z/sparql \
@@ -116,3 +120,39 @@ Everything else is refused with `403` before any route runs:
 
 Programs that are not browsers (curl, `git lex query`, git-lex-ui's server)
 send no origin and are unaffected.
+
+## Who may ask
+
+gitlexd reads the mode the whole Subtexture stack shares: `auth_mode` in
+`~/.config/subtexture/config.toml`, or the `SUBTEXTURE_AUTH_MODE`
+environment variable. A change is picked up within two seconds, with no
+restart. `GET /git-lex/health` reports it as `authMode`.
+
+- **permissive** (the default, and what you have with no such file): a
+  request with no token may read and sync any store. A token that is sent
+  must be good, and a sync or delete made with one must be to the caller's
+  own store, or come from the person the machine belongs to.
+- **enforced**: every request that names a store needs
+  `Authorization: Bearer <token>`. A store is synced or deleted only by its
+  owner or the machine's owner. It is read by them, and by whoever its
+  graph is shared with.
+
+A setting that cannot be read is treated as enforced.
+
+Sharing is declared in the store's own `.lex/repo.yml`:
+
+```yaml
+visibility: shared        # private (the default), shared or public
+readable_by:
+  - https://repolex.ai/mysquad
+```
+
+`GET /git-lex/stores` lists every named store to any caller, token or not:
+it is the directory other services read to learn which stores exist and who
+may read each. Each row carries `org`, `store` and `graphs`: one entry for
+the now view, with its `owner`, `visibility` and `readableBy`. Once
+enforced, `folder` and the last errors are given only to the store's owner
+and the machine's owner.
+
+A service acting for someone needs the scope `git-lex:read` to read and
+`git-lex:write` to sync or delete.

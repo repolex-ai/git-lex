@@ -23,18 +23,28 @@ cargo install --git https://github.com/repolex-ai/git-lex --locked
 ## Quick Start
 
 ```bash
-# In an existing Git repo, or initialize a new one:
-git lex init --kit soul          # initialize .lex/ and install a kit (e.g. soul)
-git lex create Note "my-note"    # scaffold a typed document
-git lex save "my first note"     # stage + validate + commit; nudges gitlexd
-git lex sync                     # compile committed history into the persistent store
+mkdir my-graph && cd my-graph && git init
+git lex init --kit soul --org local --store nova   # set up .lex/ with the soul kit
+git lex status                                     # check the setup
+git lex create note first-idea                     # scaffold a typed document
+git lex save "my first note"                       # validate + commit; nudges gitlexd
+git lex sync                                       # compile committed history into the store
 
-# Query through gitlexd (starts gitlexd automatically if needed):
+# SPARQL you type, asked of the synced store through gitlexd (started if needed):
 git lex sparql "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
 
-# Or query a live in-memory view of the working tree without a daemon:
+# The same question over the working tree, built in memory, no daemon:
 git lex direct "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
+
+# Stored queries: list them, then run one by its id
+git lex query
+git lex query '<soul/Query/soul-kit-recent>'
 ```
+
+`--org` and `--store` name the store (its address is
+`https://repolex.ai/<org>/<store>/`); leave them off and `init` asks, or pass
+`--yes` to take the suggested answers. `git lex status` says what is set up
+and exits 1, with one line saying what to do, when something is wrong.
 
 ---
 
@@ -54,11 +64,11 @@ Whether you are creating a persistent cognitive memory store for an autonomous a
 - **Fast Performance**: Written in Rust and backed by embedded Oxigraph. Git-lex is blazingly fast—many queries run in sub-12ms, making agent tool-call loops and interactive CLI querying virtually instantaneous.
 - **Built for Agents from the Ground Up**: Simple, agent-friendly command-line tooling and interfaces your agents will love. Clean CLI commands, `--json` output flags for reliable machine parsing, pre-commit validation gates that prevent hallucinated schema drift, and `export-spine` to export compact semantic indexes tailored for LLM context caches.
 - **Markdown-First Authoring**: Write natural Markdown notes and link them using standard markdown syntax. Lightweight YAML frontmatter defines typed properties that extract into graph statements automatically.
-- **Standard SPARQL 1.2 Querying**: Query your entire graph, history included, with `git lex query` (through `gitlexd`, backed by the embedded Oxigraph store), or a fresh in-memory view of the working tree with `git lex direct`.
+- **Standard SPARQL 1.2 Querying**: Query your entire graph, history included, with `git lex sparql` (through `gitlexd`, backed by the embedded Oxigraph store), run saved queries with `git lex query '<id>'`, or ask a fresh in-memory view of the working tree with `git lex direct`.
 - **SHACL Pre-Commit Validation**: Prevent broken links, missing fields, and typos before they reach history. The `git lex save` command validates your documents against declarative SHACL shapes at commit time, catching errors early.
 - **Files and Things Duality**: Move, rename, or reorganize files without breaking graph relations. Git-lex distinguishes between the physical file path (File Plane) and the persistent semantic concept (Thing Plane) it expresses.
 - **Temporal History & Provenance**: Powered by RDF 1.2 triple terms, every statement in the graph knows exactly which commit and file asserted or retracted it. Query what was true at any point in your repo's history.
-- **Modular Kit Ecosystem**: Customize your graph's ontology and document scaffolding for specific domains. Install official kits like `soul` for personal and agent memory, or author custom kits with your own shapes and templates.
+- **Modular Kit Ecosystem**: Customize your graph's ontology and document scaffolding for specific domains. Install official kits like `soul` for personal and agent memory and `copia` on top of it, or author custom kits with your own shapes and templates. Kits are fetched from GitHub.
 - **Local SPARQL Endpoint**: `gitlexd` serves a standards-compliant SPARQL endpoint for every git-lex repository on the machine, on localhost, for any client that speaks HTTP.
 
 ---
