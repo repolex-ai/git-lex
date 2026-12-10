@@ -34,7 +34,10 @@ the binary, so installing a kit needs network access to GitHub.
 `git lex kit-update` downloads every installed kit again and overwrites the
 files the kits ship with the kits' current versions. A kit-shipped file you
 edited locally is replaced; the old bytes stay in your Git history
-(`git log -p -- <file>`). `SOUL.md` is the one file it never overwrites. Your
+(`git log -p -- <file>`). If you had not saved the edit, there is no copy in
+history, so `kit-update` stores the old file as a Git object first and prints
+its id beside the file (`git cat-file -p <id>` shows it; Git may clear such
+an object away after two weeks). `SOUL.md` is the one file it never overwrites. Your
 own documents are not touched. Each update prints, per kit, the commit it
 moved from and to, or that it was already current (or that it could not tell,
 when GitHub could not be asked), and records the commit it installed in
