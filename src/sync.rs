@@ -116,7 +116,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
                 return Err(Failure::new(format!("ERROR: could not clear the store for a rebuild: {e}")));
             }
         }
-        forget_synced_to(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+        say_rebuilding(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     }
 
     // A store built under another root (before this repo had a squad and a
@@ -158,7 +158,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     if full_rebuild {
         // Killed part-way, the rebuild must not leave a store that says it
         // is synced.
-        forget_synced_to(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+        say_rebuilding(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     }
 
     // An append keeps the git layer's graphs: the git layer step after the
@@ -167,9 +167,6 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     let now_present = store
         .contains_named_graph(&oxigraph::model::NamedNode::new_unchecked(now_graph_iri()))
         .unwrap_or(false);
-    // Read before anything is written: which commit the store, and so the
-    // now view in it, was last synced to.
-    let previous_sync = synced_marker(&store);
 
     // The ontology graph is reloaded from the installed kit TTLs on every
     // sync: kit-update, kit-add, kit-remove and init only write the files,
@@ -205,7 +202,7 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     clock.mark("documents (walk + sidecars)");
 
     // The now view is what the walk just read from the files.
-    let now_followed_its_copy = load_now_from_walk(&store, &root, &walk.nquads, previous_sync.as_deref(), &head_sha)?;
+    let now_load = load_now_from_walk(&store, &root, &walk.nquads, &head_sha)?;
     drop(walk);
     clock.mark("now view");
 
@@ -265,8 +262,13 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     // touched its file, and are written into the now view after it is built
     // (goodlux, 2026-11-22). A store with no now view yet has no dates to
     // keep, so it reads the whole history like a rebuild.
-    let whole_history = full_rebuild || !now_present || !now_followed_its_copy;
+    let whole_history = full_rebuild || !now_present || !now_load.followed_its_copy;
     write_document_dates(&store, &root, if whole_history { None } else { dates_from.as_deref() }, &head_sha)?;
+    // A document that was gone and is back has no commit in the new range
+    // that adds it, so its dates are read from every commit.
+    if !whole_history && any_without_a_created_date(&store, &now_load.appeared) {
+        write_document_dates(&store, &root, None, &head_sha)?;
+    }
     clock.mark("document dates");
 
     write_synced_to(&store, &head_sha).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
@@ -497,7 +499,8 @@ fn rewound_event_commits(store: &Store, root: &std::path::Path, head_sha: &str) 
 /// writes them last), so a store with none has never completed a sync.
 pub fn synced_marker(store: &Store) -> Option<String> {
     if let Some(sha) = synced_to_statement(store) {
-        return Some(sha);
+        // Empty while a rebuild is under way: synced to nothing yet.
+        return (!sha.is_empty()).then_some(sha);
     }
     // A store last written by a build without the synced-to statement: the
     // newest commit ordinal says where it got to.
@@ -535,9 +538,14 @@ pub fn synced_marker(store: &Store) -> Option<String> {
 pub const SYNCED_TO_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/syncedTo";
 
 fn synced_to_statement(store: &Store) -> Option<String> {
+    default_graph_statement(store, SYNCED_TO_PREDICATE)
+}
+
+/// The value of the one statement with `predicate` in the unnamed graph.
+fn default_graph_statement(store: &Store, predicate: &str) -> Option<String> {
     use oxigraph::model::{GraphNameRef, NamedNodeRef, Term};
     store
-        .quads_for_pattern(None, Some(NamedNodeRef::new_unchecked(SYNCED_TO_PREDICATE)), None, Some(GraphNameRef::DefaultGraph))
+        .quads_for_pattern(None, Some(NamedNodeRef::new_unchecked(predicate)), None, Some(GraphNameRef::DefaultGraph))
         .flatten()
         .find_map(|q| match q.object {
             Term::Literal(l) => Some(l.value().to_string()),
@@ -548,28 +556,43 @@ fn synced_to_statement(store: &Store) -> Option<String> {
 /// Take the synced-to statement out, so a store that is about to be rebuilt
 /// reads as unsynced until the rebuild finishes.
 fn forget_synced_to(store: &Store) -> Result<(), String> {
+    forget_default_graph_statement(store, SYNCED_TO_PREDICATE)
+}
+
+fn forget_default_graph_statement(store: &Store, predicate: &str) -> Result<(), String> {
     use oxigraph::model::{GraphNameRef, NamedNodeRef};
     let old: Vec<_> = store
-        .quads_for_pattern(None, Some(NamedNodeRef::new_unchecked(SYNCED_TO_PREDICATE)), None, Some(GraphNameRef::DefaultGraph))
+        .quads_for_pattern(None, Some(NamedNodeRef::new_unchecked(predicate)), None, Some(GraphNameRef::DefaultGraph))
         .flatten()
         .collect();
     for q in &old {
-        store.remove(q).map_err(|e| format!("cannot remove the synced-to statement: {e}"))?;
+        store.remove(q).map_err(|e| format!("cannot remove a statement about the store: {e}"))?;
     }
     Ok(())
 }
 
+/// Say that the store is being rebuilt and is synced to nothing. The
+/// statement stays, empty, so that what the rebuild has written so far is
+/// never read as the mark of a store from before the statement existed.
+fn say_rebuilding(store: &Store) -> Result<(), String> {
+    write_synced_to(store, "")
+}
+
 /// Say that the store is synced to `head_sha`. The last write of a sync.
 fn write_synced_to(store: &Store, head_sha: &str) -> Result<(), String> {
+    write_default_graph_statement(store, SYNCED_TO_PREDICATE, head_sha)
+}
+
+fn write_default_graph_statement(store: &Store, predicate: &str, value: &str) -> Result<(), String> {
     use oxigraph::model::{GraphName, Literal, NamedNode, Quad};
-    forget_synced_to(store)?;
+    forget_default_graph_statement(store, predicate)?;
     let quad = Quad::new(
         NamedNode::new_unchecked(crate::git::store_root()),
-        NamedNode::new_unchecked(SYNCED_TO_PREDICATE),
-        Literal::new_simple_literal(head_sha),
+        NamedNode::new_unchecked(predicate),
+        Literal::new_simple_literal(value),
         GraphName::DefaultGraph,
     );
-    store.insert(&quad).map(|_| ()).map_err(|e| format!("cannot write the synced-to statement: {e}"))
+    store.insert(&quad).map(|_| ()).map_err(|e| format!("cannot write a statement about the store: {e}"))
 }
 
 /// Build the history graph, or bring it up to HEAD, in a store of its own
@@ -1135,36 +1158,61 @@ fn load_diffed(
 /// to when it was written.
 const NOW_COPY_HEAD: &str = "# git-lex now view at ";
 
+/// What [`load_now_from_walk`] found.
+struct NowLoad {
+    /// False when the copy of the last text could not be used, so the view
+    /// may hold documents it did not hold before.
+    followed_its_copy: bool,
+    /// Documents in the view now that were not in the last text.
+    appeared: Vec<String>,
+}
+
+/// The statement, in the unnamed graph, that ties the copy of the now
+/// view's text to the one store it describes.
+const NOW_COPY_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/nowViewCopy";
+
 /// Make the now view exactly what the working-tree walk produced, writing
-/// only what differs from last time. `previous_sync` is the commit the
-/// store says it is synced to; the copy of the last text beside the store
-/// is trusted only when it was written for that commit, and otherwise the
-/// view is read back from the store and compared.
+/// only what differs from last time.
 ///
-/// The documents' dates are not in the walk's text: they come from git and
-/// are written after this ([`write_document_dates`]). They are left alone
-/// here, and removed only for a subject that has nothing else left.
+/// The text the view was last loaded from is kept beside the store, so the
+/// next sync can compare text with text. That copy carries a mark and the
+/// store holds the same mark; the copy is used only when the two agree, and
+/// otherwise the view is read back from the store and compared. A store
+/// that is thrown away (a gitlexd sync that fails before its swap) takes
+/// its mark with it, so the copy it left is not believed by the next.
 ///
-/// Returns whether the copy was trusted. When it was not, the view may hold
-/// subjects it did not hold before, and the caller reads every commit for
-/// their dates.
-fn load_now_from_walk(
-    store: &Store,
-    root: &std::path::Path,
-    now_nq: &str,
-    previous_sync: Option<&str>,
-    head_sha: &str,
-) -> Outcome<bool> {
+/// The documents' dates come from git, not from the files, and are written
+/// after this ([`write_document_dates`]). A date line in the walk's text is
+/// dropped, and the dates the view holds are left alone, removed only for a
+/// subject that has nothing else left.
+fn load_now_from_walk(store: &Store, root: &std::path::Path, walked: &str, head_sha: &str) -> Outcome<NowLoad> {
     use oxigraph::model::{GraphNameRef, NamedNodeRef, Quad};
     let fail = |e: String| Failure::new(format!("ERROR: the now view failed to load: {e}"));
+    let is_date = |line: &str| DOCUMENT_DATE_PREDICATES.iter().any(|p| line.contains(&format!("> <{p}> ")));
+    let now_nq: String = walked.lines().filter(|l| !is_date(l)).flat_map(|l| [l, "\n"]).collect();
+    let now_nq = now_nq.as_str();
+
     let copy_path = crate::layout::now_copy(root);
-    let previous = std::fs::read_to_string(&copy_path).ok().filter(|text| {
-        let head = text.lines().next().and_then(|l| l.strip_prefix(NOW_COPY_HEAD));
-        head.is_some() && head == previous_sync
+    let mark = default_graph_statement(store, NOW_COPY_PREDICATE);
+    let previous = std::fs::read_to_string(&copy_path).ok().and_then(|text| {
+        let (head, body) = text.split_once('\n')?;
+        (mark.is_some() && head.strip_prefix(NOW_COPY_HEAD) == mark.as_deref()).then(|| body.to_string())
     });
-    // Gone before the store changes: a sync killed part-way leaves no copy,
-    // and the next one compares against the store itself.
+    // Gone before the store changes: a sync killed part-way leaves neither
+    // copy nor mark, and the next one compares against the store itself.
     let _ = std::fs::remove_file(&copy_path);
+    forget_default_graph_statement(store, NOW_COPY_PREDICATE).map_err(fail)?;
+
+    let appeared = match &previous {
+        Some(prev) => {
+            let had: std::collections::HashSet<&str> = prev.lines().filter_map(document_of).collect();
+            let mut new: Vec<String> = now_nq.lines().filter_map(document_of).filter(|d| !had.contains(d)).map(str::to_string).collect();
+            new.sort();
+            new.dedup();
+            new
+        }
+        None => Vec::new(),
+    };
 
     let removed = load_diffed(store, now_nq, previous.as_deref(), &[now_graph_iri().to_string()], &DOCUMENT_DATE_PREDICATES)
         .map_err(fail)?;
@@ -1186,8 +1234,29 @@ fn load_now_from_walk(
         }
     }
     // A failed write only costs the next sync the slower comparison.
-    let _ = std::fs::write(&copy_path, format!("{NOW_COPY_HEAD}{head_sha}\n{now_nq}"));
-    Ok(previous.is_some())
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let mark = format!("{head_sha}-{}-{nanos}", std::process::id());
+    if std::fs::write(&copy_path, format!("{NOW_COPY_HEAD}{mark}\n{now_nq}")).is_ok() {
+        write_default_graph_statement(store, NOW_COPY_PREDICATE, &mark).map_err(fail)?;
+    }
+    Ok(NowLoad { followed_its_copy: previous.is_some(), appeared })
+}
+
+/// The subject of an N-Quads line that says which file a document is in.
+fn document_of(line: &str) -> Option<&str> {
+    let (subject, rest) = line.strip_prefix('<')?.split_once("> ")?;
+    rest.starts_with("<https://repolex.ai/ontology/git-lex/fileId> ").then_some(subject)
+}
+
+/// True when any of `documents` has no created date in the now view.
+fn any_without_a_created_date(store: &Store, documents: &[String]) -> bool {
+    use oxigraph::model::{GraphNameRef, NamedNodeRef};
+    let now = GraphNameRef::from(NamedNodeRef::new_unchecked(now_graph_iri()));
+    let created = NamedNodeRef::new_unchecked(CREATED_DATE);
+    documents.iter().any(|d| {
+        let Ok(subject) = oxigraph::model::NamedNode::new(d.as_str()) else { return false };
+        store.quads_for_pattern(Some(subject.as_ref().into()), Some(created), None, Some(now)).next().is_none()
+    })
 }
 
 /// The first line of the git layer copy: which commit it was generated at.
@@ -1773,15 +1842,19 @@ fn describe_graphs(store: &Store) -> Result<(), String> {
             nq.push_str(&format!("<{g}> <{GL}visibility> \"{visibility}\" .\n"));
         }
     }
-    // The unnamed graph also holds the synced-to statement, which this
-    // rewrite must not lose.
+    // The unnamed graph also holds the statements about the store itself,
+    // which this rewrite must not lose.
     let synced_to = synced_to_statement(store);
+    let now_copy = default_graph_statement(store, NOW_COPY_PREDICATE);
     store.clear_graph(GraphNameRef::DefaultGraph).map_err(|e| format!("cannot clear the graph descriptions: {e}"))?;
     store
         .load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes()))
         .map_err(|e| format!("the graph descriptions failed to load: {e}"))?;
     if let Some(sha) = synced_to {
         write_synced_to(store, &sha)?;
+    }
+    if let Some(mark) = now_copy {
+        write_default_graph_statement(store, NOW_COPY_PREDICATE, &mark)?;
     }
     Ok(())
 }
@@ -2759,6 +2832,25 @@ mod batched_rebuild_tests {
 
     /// A store whose statement names another commit is not synced to HEAD,
     /// whatever ordinals it holds.
+    /// A rebuild writes the commit ordinals before it is finished. A store
+    /// stopped there must not read as synced to the newest of them.
+    #[test]
+    fn a_store_being_rebuilt_is_synced_to_nothing() {
+        let store = Store::new().unwrap();
+        let nq = format!(
+            "<{c}> <{SYNC_MARKER_PREDICATE}> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> <{g}> .\n\
+             <{c}> <https://repolex.ai/ontology/git-lex/git2/id> \"ccc\" <{g}> .\n",
+            c = "https://example.org/Commit/ccc",
+            g = "https://example.org/commits"
+        );
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes())).unwrap();
+        assert_eq!(synced_marker(&store).as_deref(), Some("ccc"));
+        say_rebuilding(&store).unwrap();
+        assert_eq!(synced_marker(&store), None);
+        write_synced_to(&store, "ccc").unwrap();
+        assert_eq!(synced_marker(&store).as_deref(), Some("ccc"));
+    }
+
     #[test]
     fn a_statement_for_another_commit_is_not_the_fast_path() {
         let store = Store::new().unwrap();
@@ -2796,7 +2888,7 @@ mod batched_rebuild_tests {
         let root = now_root("dates");
         let store = Store::new().unwrap();
         let first = now_line("a", "title", "A") + &now_line("b", "title", "B") + &now_line("c", "title", "C");
-        load_now_from_walk(&store, &root, &first, None, "aaa").unwrap();
+        load_now_from_walk(&store, &root, &first, "aaa").unwrap();
         write_synced_to(&store, "aaa").unwrap();
         assert_eq!(now_quads(&store).len(), 3);
 
@@ -2807,7 +2899,7 @@ mod batched_rebuild_tests {
         // a changes, b is gone, c stays, d is new.
         // A line the walk writes twice is one statement, before and after.
         let first = first.clone() + &now_line("c", "title", "C");
-        let second = now_line("a", "title", "A2") + &now_line("c", "title", "C") + &now_line("c", "title", "C") + &now_line("d", "title", "D");
+        let second = now_line("a", "title", "A2") + &now_line("c", "title", "C") + &now_line("c", "title", "C") + &now_line("d", "title", "D") + &now_line("d", "fileId", "d.md");
         let expect = {
             let mut e: Vec<String> = (second.clone() + &now_line("a", "createdDate", "d1"))
                 .lines()
@@ -2824,19 +2916,23 @@ mod batched_rebuild_tests {
             }
             if trusted_copy {
                 std::fs::write(crate::layout::now_copy(&root), format!("{NOW_COPY_HEAD}aaa\n{first}")).unwrap();
+                write_default_graph_statement(&s, NOW_COPY_PREDICATE, "aaa").unwrap();
             } else {
                 let _ = std::fs::remove_file(crate::layout::now_copy(&root));
             }
-            load_now_from_walk(&s, &root, &second, Some("aaa"), "bbb").unwrap();
+            let load = load_now_from_walk(&s, &root, &second, "bbb").unwrap();
+            assert_eq!(load.followed_its_copy, trusted_copy);
             assert_eq!(now_quads(&s), expect, "trusted copy: {trusted_copy}");
+            // d was not in the last text; without that text nothing is known to be new.
+            assert_eq!(load.appeared.len(), usize::from(trusted_copy));
         }
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// A copy written for another commit than the store is synced to says
-    /// nothing about what the store holds, and is not used.
+    /// A copy whose mark the store does not hold was written for some other
+    /// store (one that was thrown away, say) and is not used.
     #[test]
-    fn a_now_copy_for_another_commit_is_not_trusted() {
+    fn a_now_copy_the_store_does_not_know_is_not_trusted() {
         let root = now_root("copy");
         let store = Store::new().unwrap();
         let held = now_line("a", "title", "A") + &now_line("b", "title", "B");
@@ -2844,13 +2940,50 @@ mod batched_rebuild_tests {
         // The copy claims the store holds only `a`: trusted, `b` would stay.
         std::fs::write(crate::layout::now_copy(&root), format!("{NOW_COPY_HEAD}zzz\n{}", now_line("a", "title", "A"))).unwrap();
         let text = now_line("a", "title", "A");
-        load_now_from_walk(&store, &root, &text, Some("aaa"), "bbb").unwrap();
-        assert_eq!(now_quads(&store).len(), 1);
-        let copy = std::fs::read_to_string(crate::layout::now_copy(&root)).unwrap();
-        assert!(copy.starts_with(&format!("{NOW_COPY_HEAD}bbb\n")));
+        for mark in [None, Some("yyy")] {
+            let s = Store::new().unwrap();
+            for q in store.iter() {
+                s.insert(&q.unwrap()).unwrap();
+            }
+            if let Some(mark) = mark {
+                write_default_graph_statement(&s, NOW_COPY_PREDICATE, mark).unwrap();
+            }
+            let load = load_now_from_walk(&s, &root, &text, "bbb").unwrap();
+            assert!(!load.followed_its_copy);
+            assert_eq!(now_quads(&s).len(), 1);
+            // The copy it leaves is the one this store knows.
+            let copy = std::fs::read_to_string(crate::layout::now_copy(&root)).unwrap();
+            let held = default_graph_statement(&s, NOW_COPY_PREDICATE).unwrap();
+            assert!(held.starts_with("bbb-"));
+            assert!(copy.starts_with(&format!("{NOW_COPY_HEAD}{held}\n")));
+            std::fs::write(crate::layout::now_copy(&root), format!("{NOW_COPY_HEAD}zzz\n{}", now_line("a", "title", "A"))).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// git is where a document's dates come from: a date line in the text
+    /// is not loaded, with or without a copy to compare against.
+    #[test]
+    fn a_date_stated_in_a_file_is_not_loaded() {
+        let root = now_root("stated");
+        let store = Store::new().unwrap();
+        let text = now_line("a", "title", "A") + &now_line("a", "updatedDate", "stated");
+        load_now_from_walk(&store, &root, &text, "aaa").unwrap();
+        assert_eq!(now_quads(&store).len(), 1);
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(now_line("a", "updatedDate", "from-git").as_bytes())).unwrap();
+        let load = load_now_from_walk(&store, &root, &text, "bbb").unwrap();
+        assert!(load.followed_its_copy);
+        assert_eq!(now_quads(&store).iter().filter(|q| q.contains("updatedDate")).count(), 1);
+        assert!(now_quads(&store).iter().any(|q| q.contains("from-git")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_document_is_the_subject_of_a_file_id_line() {
+        let g = now_graph_iri();
+        assert_eq!(document_of(&format!("<https://x/Note/a> <{GL}fileId> <https://x/File/a.md> <{g}> .")), Some("https://x/Note/a"));
+        assert_eq!(document_of(&now_line("a", "title", "A")), None);
+    }
 }
 
 #[cfg(test)]
