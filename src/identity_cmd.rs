@@ -245,8 +245,27 @@ pub fn cmd_check() -> Outcome {
     Ok(())
 }
 
+/// Why `retire` is refused, if it is. `how` says where the session was
+/// placed and `own` is its agent's id (none when the session's home is not
+/// a soul). From a plain terminal a person may retire any agent's key;
+/// inside an agent's harness session, only that agent's own key.
+fn retire_refusal(how: &str, own: Option<&str>, genesis: &str) -> Option<String> {
+    if how == git_lex::gitlexd::session::TERMINAL || own == Some(genesis) {
+        return None;
+    }
+    Some(format!(
+        "fatal: this is {how}, and {genesis} is not this session's agent. Retiring another agent's key is for a person to do, from a plain terminal or their own tools."
+    ))
+}
+
 /// `git lex identity retire <id>`: end an agent's current key.
 pub fn cmd_retire(genesis: &str) -> Outcome {
+    if let Ok((home, how)) = git_lex::gitlexd::session::session_home() {
+        let own = git_lex::gitlexd::session::soul_at(&home, how).ok().map(|s| s.genesis);
+        if let Some(why) = retire_refusal(how, own.as_deref(), genesis) {
+            return Err(Failure::new(why));
+        }
+    }
     let host = host()?;
     if identity::retire(genesis, &host, identity::now_secs()).map_err(Failure::new)? {
         println!("Ended the current key of agent {genesis}. What it signed before still verifies; nothing new will.");
@@ -254,5 +273,36 @@ pub fn cmd_retire(genesis: &str) -> Outcome {
         Ok(())
     } else {
         Err(Failure::new(format!("No current key is listed for an agent with the id {genesis} (the full first-commit hash is needed).")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use git_lex::gitlexd::session::TERMINAL;
+
+    const MINE: &str = "1111111111111111111111111111111111111111";
+    const THEIRS: &str = "2222222222222222222222222222222222222222";
+
+    #[test]
+    fn a_person_at_a_terminal_may_retire_any_key() {
+        assert_eq!(retire_refusal(TERMINAL, Some(MINE), THEIRS), None);
+        assert_eq!(retire_refusal(TERMINAL, None, THEIRS), None);
+    }
+
+    #[test]
+    fn an_agent_session_may_retire_its_own_key() {
+        assert_eq!(retire_refusal("the Claude Code session", Some(MINE), MINE), None);
+    }
+
+    #[test]
+    fn an_agent_session_may_not_retire_another_agents_key() {
+        let why = retire_refusal("the Claude Code session", Some(MINE), THEIRS).expect("refused");
+        assert!(why.contains(THEIRS) && why.contains("for a person to do"), "{why}");
+    }
+
+    #[test]
+    fn an_agent_session_outside_a_soul_may_not_retire_any_key() {
+        assert!(retire_refusal("the Antigravity session", None, THEIRS).is_some());
     }
 }
