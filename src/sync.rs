@@ -597,21 +597,23 @@ fn write_default_graph_statement(store: &Store, predicate: &str, value: &str) ->
 
 /// Build the history graph, or bring it up to HEAD, in a store of its own
 /// at `dir`. It holds that one graph and the commit it reaches; the store
-/// queries are answered from is not touched. Returns the commit reached.
-pub fn build_history_into(dir: &std::path::Path) -> Outcome<String> {
+/// queries are answered from is not touched. It is built up to `at`, or to
+/// HEAD when none is given. Returns the commit reached.
+pub fn build_history_into(dir: &std::path::Path, at: Option<&str>) -> Outcome<String> {
     let root = require_git_root()?;
     crate::require_lex_repo(&root)?;
     gate_default_branch(&root)?;
     crate::git::ensure_genesis_recorded();
+    let commit = format!("{}^{{commit}}", at.unwrap_or("HEAD"));
     let head_sha = Command::new("git")
-        .args(["rev-parse", "HEAD"])
+        .args(["rev-parse", "--verify", "-q", &commit])
         .current_dir(&root)
         .output()
         .ok()
         .filter(|o| o.status.success())
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| Failure::new("ERROR: no commits yet, so there is no history to build"))?;
+        .ok_or_else(|| Failure::new(format!("ERROR: there is no commit {} to build history up to", at.unwrap_or("HEAD"))))?;
 
     std::fs::create_dir_all(dir)
         .map_err(|e| Failure::new(format!("fatal: cannot create {}: {e}", dir.display())))?;

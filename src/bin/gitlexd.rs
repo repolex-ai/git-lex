@@ -38,7 +38,7 @@ fn main() {
         }
         ["worker", path] => worker(path, None),
         ["worker", path, store] => worker(path, Some(std::path::Path::new(store))),
-        ["link-birthdays", path] => link_birthdays(path),
+        ["link-birthdays", path, at] => link_birthdays(path, at),
         _ => {
             eprintln!("usage: gitlexd | gitlexd start | gitlexd restart | gitlexd stop | gitlexd status");
             2
@@ -66,14 +66,15 @@ fn worker(path: &str, store: Option<&std::path::Path>) -> i32 {
     }
 }
 
-/// Build the history graph of the repository at `path` and write its link
-/// birthdays beside the store, for the daemon to serve.
-fn link_birthdays(path: &str) -> i32 {
+/// Build the history graph of the repository at `path` up to the commit
+/// `at`, and write its link birthdays beside the store, for the daemon to
+/// serve.
+fn link_birthdays(path: &str, at: &str) -> i32 {
     if let Err(e) = std::env::set_current_dir(path) {
         eprintln!("cannot enter {path}: {e}");
         return 1;
     }
-    match git_lex::history_graph::write_link_birthdays() {
+    match git_lex::history_graph::write_link_birthdays(at) {
         Ok(_) => 0,
         Err(failure) => {
             if !failure.message.is_empty() {

@@ -491,9 +491,13 @@ async fn link_birthdays(State(d): State<Arc<Daemon>>, AxPath(store): AxPath<(Str
             }
         }
     }
+    // Built at the commit the store is synced to, which is the one this
+    // route answers at; HEAD may be ahead of it.
+    let at = head.clone();
     tokio::task::spawn_blocking(move || {
-        let out = std::env::current_exe()
-            .and_then(|exe| std::process::Command::new(exe).arg("link-birthdays").arg(&path).current_dir(&path).output());
+        let out = std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe).arg("link-birthdays").arg(&path).arg(&at).current_dir(&path).output()
+        });
         let failed = match out {
             Ok(o) if o.status.success() => None,
             Ok(o) => Some(

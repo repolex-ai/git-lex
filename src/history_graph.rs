@@ -34,19 +34,19 @@ pub struct Kept {
 pub fn cmd_history_graph() -> Outcome {
     let root = crate::require_git_root()?;
     let dir = crate::layout::history_store_dir(&root);
-    let head = crate::sync::build_history_into(&dir)?;
+    let head = crate::sync::build_history_into(&dir, None)?;
     println!("History graph is at {} in {}", &head[..head.len().min(8)], dir.display());
     println!("It is a store of its own; `git lex sync` neither reads nor changes it.");
     Ok(())
 }
 
-/// Bring the history graph up to HEAD, read the link birthdays out of it
-/// and keep them beside the store. Run with the repository as the working
-/// directory.
-pub fn write_link_birthdays() -> Outcome<Kept> {
+/// Bring the history graph to the commit `at`, read the link birthdays out
+/// of it and keep them beside the store. Run with the repository as the
+/// working directory.
+pub fn write_link_birthdays(at: &str) -> Outcome<Kept> {
     let root = crate::require_git_root()?;
     let dir = crate::layout::history_store_dir(&root);
-    let head = crate::sync::build_history_into(&dir)?;
+    let head = crate::sync::build_history_into(&dir, Some(at))?;
     let failed = |e: String| Failure::new(format!("ERROR: {e}"));
     let store = Store::open(&dir).map_err(|e| failed(format!("cannot open the history store: {e}")))?;
     let ords: HashMap<String, usize> = crate::gitlexd::gitroutes::commits(&root, &head)
