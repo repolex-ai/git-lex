@@ -176,13 +176,15 @@ enum Commands {
         /// Hook event name (e.g., pre-commit)
         event: String,
     },
-    /// Compile committed history into the persistent store (the one graph)
+    /// Bring the store up to what the files say now
     ///
     /// When gitlexd is running it owns this repo's store: sync asks it to
-    /// sync and waits for the result. Otherwise the sync runs here.
-    /// Incremental since the last sync; a rewritten history (reset/rebase)
-    /// triggers a loud FULL rebuild. Also refreshes the .spo sidecars from
-    /// the working tree. Hand-authored `.lex/**/*.nq` files are read by
+    /// sync and waits for the result. Otherwise the sync runs here. The
+    /// store holds the now view (every document as it stands, with the
+    /// dates git gives it) and the kits' ontologies; only what changed
+    /// since the last sync is written. Also refreshes the .spo sidecars
+    /// from the working tree. What the repository said at earlier commits
+    /// is not built here: see `git lex history-graph`. Hand-authored `.lex/**/*.nq` files are read by
     /// `direct`, not by sync.
     Sync {
         /// Build the whole store again from git, from the first commit.
@@ -206,8 +208,19 @@ enum Commands {
     /// with the commit it appeared in and the commit it left in.
     ///
     /// Sync does not build it. It goes into a store of its own under
-    /// `.lex/_ignore/history/`, and a later run adds only the new commits.
-    HistoryGraph,
+    /// `.lex/_ignore/history/`, with git's own commits, refs and files
+    /// beside it, and a later run adds only the new commits. With a query,
+    /// the graph is brought up to date and then asked.
+    ///
+    ///   git lex history-graph
+    ///   git lex history-graph "SELECT (COUNT(*) AS ?n) WHERE { GRAPH <git-lex/LexHistoryGraph> { ?e git-lex:assertedIn ?c } }"
+    HistoryGraph {
+        /// SPARQL text to run against the history store
+        query: Option<String>,
+        /// Print the answer as JSON
+        #[arg(long)]
+        json: bool,
+    },
     /// List all document classes defined across the repo's installed shapes
     ///
     /// Walks `.lex/ontology/` across every installed kit — so `list` sees
@@ -461,7 +474,8 @@ fn run(command: Commands) -> Outcome {
         Commands::KitRemove { kit, force } => kit_cmds::cmd_kit_remove(kit, force),
         Commands::Sync { rebuild } => cmd_sync(rebuild),
         Commands::ExportSpine => export_spine::cmd_export_spine(),
-        Commands::HistoryGraph => git_lex::history_graph::cmd_history_graph(),
+        Commands::HistoryGraph { query: None, .. } => git_lex::history_graph::cmd_history_graph(),
+        Commands::HistoryGraph { query: Some(query), json } => query::cmd_history_query(query, json),
         Commands::Soul { command } => match command {
             SoulCommands::Session { json } => session::cmd_session(json),
             SoulCommands::Voice { message, list } => voice::cmd_voice(message.as_deref(), list),

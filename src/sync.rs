@@ -125,8 +125,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     // the store is rebuilt from the first commit under its own names.
     drop_foreign_graphs(&store);
 
-    if fast_path_hit(&store, &root, &head_sha) {
-        // An older build left only one graph described.
+    if already_synced(&store, &root, &head_sha) {
         describe_graphs(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
         // A store last written by a build without the synced-to statement.
         if synced_to_statement(&store).is_none() {
@@ -151,19 +150,22 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
         return Ok(());
     }
 
-    let onegraph_resume = validated_resume(&root, resume_point(&store, &root, &head_sha), &head_sha);
-    // No resume point = the one graph is rebuilt from the first commit.
-    let full_rebuild = onegraph_resume.is_none();
-    clock.mark("resume point");
-    if full_rebuild {
-        // Killed part-way, the rebuild must not leave a store that says it
-        // is synced.
+    // The commit this store was last synced to, when it is still on the
+    // line that leads to HEAD. Read before anything is removed: a store
+    // from before the synced-to statement says it with its commits graph.
+    let previous = validated_previous(&root, synced_marker(&store), &head_sha);
+    let from_nothing = previous.is_none();
+    clock.mark("previous sync");
+    if from_nothing {
+        // Killed part-way, this must not leave a store that says it is
+        // synced.
         say_rebuilding(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     }
 
-    // An append keeps the git layer's graphs: the git layer step after the
-    // walk updates them to exactly what a fresh load would hold (#45).
-    clear_derived_graphs(&store, !full_rebuild);
+    // The store holds the now view and the kits' ontologies. Every other
+    // graph is from an older build (the history graph and git's commits,
+    // refs and files among them) and is removed.
+    remove_other_graphs(&store);
     let now_present = store
         .contains_named_graph(&oxigraph::model::NamedNode::new_unchecked(now_graph_iri()))
         .unwrap_or(false);
@@ -171,20 +173,11 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     // The ontology graph is reloaded from the installed kit TTLs on every
     // sync: kit-update, kit-add, kit-remove and init only write the files,
     // and the next sync (run by gitlexd, which holds the store) loads them.
-    // Nine files, a few thousand statements — cheaper to reload than to
-    // track whether they changed (goodlux, 2026-11-10).
     crate::nquad::load_ontology_graph(&store);
-    clock.mark("clear derived + reload ontology");
+    clock.mark("old graphs + ontology");
 
-
-    let mut git_count = 0;
-
-    // Extraction: the ONE working-tree walk WRITES both sidecar families
-    // (.fm.spo + .md.spo — the one graph's source) and derives the
-    // working-tree now view. The now view is NO LONGER loaded into the
-    // store (Rob-ruled: the now graph died as a store product — the one
-    // graph's base layer is current state), so its text is not built: the
-    // sync report's fact count comes back from the walk as a number.
+    // One walk of the working tree writes both sidecar families (.fm.spo
+    // and .md.spo) and gives the now view's text.
     let resolver_ctx = crate::nquad::ResolverContext::build(&root);
     let walk = crate::nquad::generate_frontmatter_nquads_with(
         &root,
@@ -206,64 +199,12 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     drop(walk);
     clock.mark("now view");
 
-    // ─── One-graph phase: append new commits' statement events.
-    // Shares the SAME resolver context, so one-graph facts resolve
-    // identically to now-view facts (and the indexes build once per sync,
-    // not twice). ───
-    let dates_from = onegraph_resume.clone();
-    let onegraph = sync_onegraph_walk(&store, &root, onegraph_resume, &resolver_ctx, &head_sha)?;
-    clock.mark("history (one graph)");
-
-    // Regenerate the git2 machinery layer (commits/signatures/refs/filetree)
-    // for the HEAD this sync resolved at its start. An append loads it here,
-    // AFTER the walk, writing only what changed (#45): the commit ordinals
-    // are the sync marker, so HEAD's ordinal lands only once its events are
-    // in. Killed before this point, the next sync resumes from the previous
-    // commit and walks the same range again. A full rebuild loads it after
-    // the now view (below): it writes in batches (#15), marker last.
-    if !full_rebuild {
-        git_count = load_git2_layer(&store, Git2Load::Diffed, &head_sha, &root)?;
-        clock.mark("git layer (changes only)");
-    }
-
-    // ─── Stale graph cleanup ───
-    // Subsumed by the Phase-1 clear filter: every graph not on the keep-list
-    // (the one graph + repo-ontology) is removed each sync — including the
-    // RETIRED families (sync/<sha>, history, meta, changeset/, blame/) and
-    // all legacy urn:soul:* names. Migration off every old layout is
-    // automatic on the first new-binary sync.
-
-    // The now view follows the base layer. A full rebuild (or a store that
-    // has no now view yet) copies all of it; otherwise only the subjects
-    // this walk changed can differ, and only they are refreshed.
-    //
-    // ── Full rebuild: everything in batches, the marker LAST (#15) ──
-    // Nothing is stored to say how far a sync got: the commits graph is the
-    // marker (goodlux-ruled; see resume_point). A rebuild held in one store
-    // transaction cost memory that grew with the whole of history, so the
-    // rebuild writes the one graph, the now view and the git2 layer in
-    // bounded batches — and the commit ordinals, which every "is this store
-    // synced?" reader keys on, go in last, in one transaction. Killed at any
-    // point before that, the store has no marker: the next sync finds no
-    // resume point and rebuilds from the first commit.
-    if full_rebuild {
-        git_count = load_git2_layer(&store, Git2Load::BatchedMarkerLast, &head_sha, &root)?;
-        clock.mark("git layer (full, batched)");
-    }
-
-    // Every sync proves the store coherent or aborts. The proof joins
-    // events to commit ordinals, so it follows the git2 layer. A full
-    // rebuild proves the whole store; an append proves the statements it
-    // changed (goodlux, 2026-10-04).
-    verify_onegraph(&store, (!full_rebuild).then_some(&onegraph.changed_statements))?;
-    clock.mark("store check");
-
     // Each document's created and changed dates come from the commits that
-    // touched its file, and are written into the now view after it is built
-    // (goodlux, 2026-11-22). A store with no now view yet has no dates to
-    // keep, so it reads the whole history like a rebuild.
-    let whole_history = full_rebuild || !now_present || !now_load.followed_its_copy;
-    write_document_dates(&store, &root, if whole_history { None } else { dates_from.as_deref() }, &head_sha)?;
+    // touched its file, and are written into the now view after it is
+    // built. A store with no now view yet has no dates to keep, so it
+    // reads every commit.
+    let whole_history = from_nothing || !now_present || !now_load.followed_its_copy;
+    write_document_dates(&store, &root, if whole_history { None } else { previous.as_deref() }, &head_sha)?;
     // A document that was gone and is back has no commit in the new range
     // that adds it, so its dates are read from every commit.
     if !whole_history && any_without_a_created_date(&store, &now_load.appeared) {
@@ -271,6 +212,7 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     }
     clock.mark("document dates");
 
+    describe_graphs(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     write_synced_to(&store, &head_sha).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     store
         .flush()
@@ -287,7 +229,7 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
         "Synced in {:.1}ms:",
         elapsed.as_secs_f64() * 1000.0
     );
-    println!("  git2 layer: {} quads; extracted: {} now-view facts", git_count, fm_count);
+    println!("  {} now-view facts", fm_count);
     println!("Store: {}", store_shown.display());
 
     // Spine refresh — every sync, every repo, no gate (Rob-ruled
@@ -336,6 +278,56 @@ fn gate_default_branch(root: &std::path::Path) -> Outcome {
     }
 }
 
+/// True when there is nothing for a sync to do: the store says it is
+/// synced to HEAD, it holds a now view and no graph from an older build,
+/// and no sidecar has changed since the last commit.
+fn already_synced(store: &Store, root: &std::path::Path, head_sha: &str) -> bool {
+    use oxigraph::model::NamedOrBlankNode;
+    if synced_marker(store).as_deref() != Some(head_sha) {
+        return false;
+    }
+    let (now, ontology) = (now_graph_iri(), crate::git::graph_uri("repo-ontology"));
+    let mut has_now = false;
+    for graph in store.named_graphs().flatten() {
+        match graph {
+            NamedOrBlankNode::NamedNode(n) if n.as_str() == now => has_now = true,
+            NamedOrBlankNode::NamedNode(n) if n.as_str() == ontology => {}
+            _ => return false,
+        }
+    }
+    if !has_now {
+        return false;
+    }
+    // On any doubt, sync.
+    Command::new("git")
+        .args(["status", "--porcelain", "--", ".lex/extract/"])
+        .current_dir(root)
+        .output()
+        .ok()
+        .is_some_and(|o| o.status.success() && o.stdout.is_empty())
+}
+
+/// Remove every graph but the now view and the kits' ontologies.
+fn remove_other_graphs(store: &Store) {
+    use oxigraph::model::NamedOrBlankNode;
+    let (now, ontology) = (now_graph_iri(), crate::git::graph_uri("repo-ontology"));
+    // named_graphs(), not a GRAPH ?g pattern: a pattern sees only graphs
+    // that hold a statement, and an empty one would stay registered.
+    let all: Vec<NamedOrBlankNode> = store.named_graphs().flatten().collect();
+    for graph in all {
+        let name = match &graph {
+            NamedOrBlankNode::NamedNode(n) => n.as_str().to_string(),
+            other => other.to_string(),
+        };
+        if name == now || name == ontology {
+            continue;
+        }
+        if let Err(e) = store.remove_named_graph(&graph) {
+            eprintln!("warning: could not remove the graph {name}: {e}");
+        }
+    }
+}
+
     // ─── Fast path: already-synced no-op ───
     // If the commits graph already contains HEAD (the previous sync reached
     // this commit) AND the extract dir is clean (no uncommitted .spo
@@ -343,156 +335,6 @@ fn gate_default_branch(root: &std::path::Path) -> Outcome {
     //
     // Contract this depends on: the oxigraph store is derived. If you've
     // manually mutated it, rebuild via `rm -rf .lex/_ignore/oxigraph`.
-fn fast_path_hit(store: &Store, root: &std::path::Path, head_sha: &str) -> bool {
-    // The ordinal, not "any fact about HEAD": the ordinals are the sync
-    // marker (SYNC_MARKER_PREDICATE), written last by a batched rebuild.
-    let probe = format!(
-        "ASK {{ GRAPH <{}> {{ <{}> <{}> ?o }} }}",
-        graph_uri("commits"), crate::git2_nquads::git2_uri(&format!("Commit/{head_sha}")), SYNC_MARKER_PREDICATE
-    );
-    // The synced-to statement decides when the store has one. A store last
-    // written by a build without it is judged by HEAD's ordinal, and the
-    // caller writes the statement once the fast path is taken.
-    let already_synced = match synced_to_statement(store) {
-        Some(sha) => sha == head_sha,
-        None => oxigraph::sparql::SparqlEvaluator::new()
-            .parse_query(&probe)
-            .ok()
-            .and_then(|q| q.on_store(store).execute().ok())
-            .map(|r| matches!(r, oxigraph::sparql::QueryResults::Boolean(true)))
-            .unwrap_or(false),
-    };
-
-    // The fast path also requires the one graph to EXIST — an
-    // already-synced store from before the one-graph era (or one whose
-    // graph was cleared) must fall through so the phase builds it.
-    let onegraph_present = {
-        let probe = format!(
-            "ASK {{ GRAPH <{}> {{ ?s ?p ?o }} }}",
-            spo_events::lexhistory_graph_iri()
-        );
-        oxigraph::sparql::SparqlEvaluator::new()
-            .parse_query(&probe)
-            .ok()
-            .and_then(|q| q.on_store(store).execute().ok())
-            .map(|r| matches!(r, oxigraph::sparql::QueryResults::Boolean(true)))
-            .unwrap_or(false)
-    };
-
-    // The fast path must also be format-current: an old-subject-model
-    // store (pre-re-anchor) with no new commits would otherwise report
-    // "already synced" forever and never take the one-time cutover
-    // rebuild. Same probe as the resume check below. A repo with no
-    // sidecar-bearing files never has File facts and so never fast-
-    // paths — a full sync of an empty extract tree is cheap.
-    let reanchored = {
-        let probe = format!(
-            "ASK {{ GRAPH <{}> {{ ?s <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> \
-             <https://repolex.ai/ontology/git-lex/File> }} }}",
-            spo_events::lexhistory_graph_iri()
-        );
-        oxigraph::sparql::SparqlEvaluator::new()
-            .parse_query(&probe)
-            .ok()
-            .and_then(|q| q.on_store(store).execute().ok())
-            .map(|r| matches!(r, oxigraph::sparql::QueryResults::Boolean(true)))
-            .unwrap_or(false)
-    };
-
-    if already_synced && onegraph_present && reanchored {
-        // Check .lex/extract/ for uncommitted .spo changes
-        let dirty = Command::new("git")
-            .args(["status", "--porcelain", "--", ".lex/extract/"])
-            .current_dir(root)
-            .output()
-            .ok()
-            .map(|o| !o.stdout.is_empty())
-            .unwrap_or(true); // on error, fall through to full sync
-        if dirty {
-            return false;
-        }
-
-        // Rewind probe (#107): "HEAD is in the commits graph" is satisfied
-        // by ANY previously-synced ancestor — after `git reset --hard`,
-        // HEAD is exactly that, and this fast path would print "Already
-        // synced" over a one graph still carrying the rewound-away
-        // commits' events. Fall through; resume_point prints the loud
-        // line and forces the full rebuild.
-        return rewound_event_commits(store, root, head_sha).is_empty();
-    }
-    false
-}
-
-/// Rewind probe (#107): commits the one graph WITNESSED that are no longer
-/// on the default branch's line.
-///
-/// After `git reset --hard` (or a rebase), HEAD is an ancestor the store
-/// already synced — so the fast path's "is HEAD in the commits graph?"
-/// answers yes, and the resume point (newest stored ancestor-of-HEAD) is
-/// HEAD itself, so the append phase appends nothing. Both checks look only
-/// at commits that ARE on the line; neither can see events from commits
-/// that no longer are. Result before this probe: rewound-away commits'
-/// statement events stayed in the one graph forever, and the now view kept
-/// describing a history the branch no longer has.
-///
-/// The one graph itself is the honest instrument: every event names the
-/// commit it was witnessed in (assertedIn/retractedIn), and the walk only
-/// ever follows the default branch — so every witnessed commit MUST be an
-/// ancestor of HEAD. Any that isn't means the line was rewritten, and the
-/// graph must be rebuilt from the line that exists now (same law as fetch
-/// scope vs rebuild scope: a total change to the source needs a total
-/// rebuild of the derivation).
-///
-/// One SPARQL DISTINCT + one `git rev-list HEAD` set. On git failure this
-/// returns empty (no forced rebuild): the sync phases run their own
-/// rev-list with a loud exit, so a broken repo fails there, not silently
-/// here.
-fn rewound_event_commits(store: &Store, root: &std::path::Path, head_sha: &str) -> Vec<String> {
-    let q = format!(
-        "SELECT DISTINCT ?c WHERE {{ GRAPH <{}> {{ \
-           {{ ?e <{}> ?c }} UNION {{ ?e <{}> ?c }} }} }}",
-        spo_events::lexhistory_graph_iri(),
-        spo_events::ONEGRAPH_ASSERTED_IN,
-        spo_events::ONEGRAPH_RETRACTED_IN
-    );
-    let commit_prefix = crate::git2_nquads::git2_uri("Commit/");
-    let witnessed: Vec<String> = oxigraph::sparql::SparqlEvaluator::new()
-        .parse_query(&q)
-        .ok()
-        .and_then(|q| q.on_store(store).execute().ok())
-        .map(|r| match r {
-            oxigraph::sparql::QueryResults::Solutions(sols) => sols
-                .flatten()
-                .filter_map(|s| match s.get("c") {
-                    Some(oxigraph::model::Term::NamedNode(n)) => n
-                        .as_str()
-                        .strip_prefix(commit_prefix.as_str())
-                        .map(|sha| sha.to_string()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        })
-        .unwrap_or_default();
-    if witnessed.is_empty() {
-        return Vec::new();
-    }
-    let out = Command::new("git")
-        .args(["rev-list", head_sha])
-        .current_dir(root)
-        .output();
-    let Ok(out) = out else { return Vec::new() };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-    let on_line: std::collections::HashSet<&str> =
-        stdout.lines().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
-    witnessed
-        .into_iter()
-        .filter(|sha| !on_line.contains(sha.as_str()))
-        .collect()
-}
 
 /// The commit the store is synced to: the newest commit in its commits
 /// graph, by ordinal. The ordinals are the sync marker (a batched rebuild
@@ -623,157 +465,18 @@ pub fn build_history_into(dir: &std::path::Path, at: Option<&str>) -> Outcome<St
     if reached.as_deref() == Some(head_sha.as_str()) {
         return Ok(head_sha);
     }
-    let resume = validated_resume(&root, reached, &head_sha);
+    let resume = validated_previous(&root, reached, &head_sha);
     // Unsynced while it is written: a build that stops part-way starts over.
     let failed = |e: String| Failure::new(format!("ERROR: {e}"));
     forget_synced_to(&store).map_err(failed)?;
     let ctx = crate::nquad::ResolverContext::build(&root);
     sync_onegraph_walk(&store, &root, resume, &ctx, &head_sha)?;
+    // git's own commits, refs and files, which the events are joined to
+    // for a commit's place in the order and its date.
+    load_git2_layer(&store, &head_sha, &root)?;
     write_synced_to(&store, &head_sha).map_err(failed)?;
     store.flush().map_err(|e| failed(format!("cannot write the history store: {e}")))?;
     Ok(head_sha)
-}
-
-fn resume_point(store: &Store, root: &std::path::Path, head_sha: &str) -> Option<String> {
-    // ─── Rewind check FIRST (#107): if the one graph witnessed commits
-    // that are no longer on the default branch's line, no resume point is
-    // valid — the graph describes a history the branch no longer has, and
-    // appending onto it would keep the phantom events forever. Full
-    // rebuild (the walk engine clears the one graph when resume is None),
-    // so the store equals what a fresh clone would derive from the line
-    // that exists now.
-    let rewound = rewound_event_commits(store, root, head_sha);
-    if !rewound.is_empty() {
-        println!(
-            "One graph: history rewind detected — {} commit(s) it witnessed are no longer \
-             on the default branch (git reset/rebase). FULL rebuild from the current line; \
-             the rewound commits' events are dropped with their commits.",
-            rewound.len()
-        );
-        return None;
-    }
-
-    // ─── One-graph resume point: read BEFORE Phase 1 clears the commits
-    // graph. The resume commit = the NEWEST commit in the PREVIOUS sync's
-    // commits graph that is an ANCESTOR OF HEAD. No stored marker
-    // (Rob-ruled): the persisted commit data IS the marker — a no-change
-    // commit still lands in the commits graph, so "newest in store" is the
-    // true high-water mark. The ancestor gate is belt and braces: the
-    // commits graph holds only HEAD's line, but a store synced before that
-    // (built from every ref) can still carry a feature-branch or
-    // fetched-ahead remote tip until its first sync on this build, and
-    // taking the bare max ordinal would make that tip the resume point.
-    let onegraph_resume: Option<String> = {
-        let q = format!(
-            "SELECT ?sha WHERE {{ GRAPH <{}> {{ \
-               ?c <{SYNC_MARKER_PREDICATE}> ?o ; \
-                  <https://repolex.ai/ontology/git-lex/git2/id> ?sha }} \
-             }} ORDER BY DESC(?o)",
-            graph_uri("commits")
-        );
-        let is_head_ancestor = |sha: &str| -> bool {
-            std::process::Command::new("git")
-                .args(["merge-base", "--is-ancestor", sha, head_sha])
-                .current_dir(root)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false)
-        };
-        oxigraph::sparql::SparqlEvaluator::new()
-            .parse_query(&q)
-            .ok()
-            .and_then(|q| q.on_store(store).execute().ok())
-            .and_then(|r| match r {
-                oxigraph::sparql::QueryResults::Solutions(sols) => sols
-                    .flatten()
-                    .filter_map(|s| {
-                        s.get("sha").map(|t| match t {
-                            oxigraph::model::Term::Literal(l) => l.value().to_string(),
-                            other => other.to_string(),
-                        })
-                    })
-                    .find(|sha| is_head_ancestor(sha)),
-                _ => None,
-            })
-    };
-
-    // ─── Re-anchor format probe (identity model cutover, 2026-08-02) ───
-    // A one graph built by the pre-re-anchor emitter carries path-family
-    // subjects and ZERO `git-lex:File` type facts (the re-anchored emitter
-    // asserts one per sidecar-bearing file). Resuming onto such a store
-    // would mix two subject models in one graph — force the full rebuild
-    // instead. Derived probe, no stored marker: same ethos as the resume
-    // point ("the persisted data IS the marker").
-    let onegraph_resume: Option<String> = match onegraph_resume {
-        Some(sha) => {
-            let probe = format!(
-                "ASK {{ GRAPH <{}> {{ ?s <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> \
-                 <https://repolex.ai/ontology/git-lex/File> }} }}",
-                spo_events::lexhistory_graph_iri()
-            );
-            let file_typed = oxigraph::sparql::SparqlEvaluator::new()
-                .parse_query(&probe)
-                .ok()
-                .and_then(|q| q.on_store(store).execute().ok())
-                .map(|r| matches!(r, oxigraph::sparql::QueryResults::Boolean(true)))
-                .unwrap_or(false);
-            if file_typed {
-                Some(sha)
-            } else {
-                println!(
-                    "One graph: pre-re-anchor subject model detected — FULL rebuild under \
-                     the identity-model emitter (one-time cutover)."
-                );
-                None
-            }
-        }
-        None => None,
-    };
-    onegraph_resume
-}
-
-fn clear_derived_graphs(store: &Store, keep_diffed_git_graphs: bool) {
-    let diffed = diffed_git_graph_iris();
-    // ─── Phase 1: Clear and regenerate virtual graphs ───
-    // Virtual graphs are ephemeral — rebuilt from git every sync.
-    // We remove EVERY graph that is not on the keep-list below (the one
-    // graph, repo-ontology, the now view), then reload. The old sync/<sha>
-    // family is retired and is swept like any other graph.
-
-    // Find all existing graph names
-    // Enumerate via named_graphs(), NOT a GRAPH ?g pattern — a pattern query
-    // only sees graphs holding at least one triple, so an already-empty legacy
-    // graph would linger registered forever.
-    let existing_graphs: Vec<String> = store
-        .named_graphs()
-        .filter_map(|g| g.ok())
-        .map(|g| match g {
-            oxigraph::model::NamedOrBlankNode::NamedNode(n) => n.as_str().to_string(),
-            other => other.to_string(),
-        })
-        .collect();
-
-    for graph_uri in &existing_graphs {
-        // Keep-list: the one graph (persistent, append-only — incremental
-        // appends; full rebuild only via the spike command or an
-        // invalid-resume fallback), the repo-ontology graph (reloaded in
-        // place right after this sweep) and the now view (refreshed after
-        // the walk from what the walk changed). EVERYTHING else is derived and
-        // regenerated — including the retired sync/<sha>, history, and meta
-        // families, which this sweep removes from pre-cutover stores.
-        if *graph_uri != crate::git::graph_uri("repo-ontology")
-            && graph_uri != spo_events::lexhistory_graph_iri()
-            && graph_uri != now_graph_iri()
-            && !(keep_diffed_git_graphs && diffed.contains(graph_uri))
-            && let Ok(graph) = oxigraph::model::NamedNode::new(graph_uri) {
-                // remove (not clear): drops the graph's registration too, so a
-                // one-time legacy name (urn:soul:*) doesn't linger as an empty
-                // graph in the store forever.
-                if let Err(e) = store.remove_named_graph(&graph) {
-                    eprintln!("warning: failed to clear graph {}: {} — stale triples may mix with the regeneration", graph_uri, e);
-                }
-            }
-    }
 }
 
     // ─── Materialize the now VIEW ───
@@ -783,10 +486,6 @@ fn clear_derived_graphs(store: &Store, keep_diffed_git_graphs: bool) {
     // one graph"): derived, disposable, rebuilt every sync, never edited.
     // It exists so downstream consumers (Syrinx, viz, agents) can query
     // current state as plain triples without filtering event machinery.
-fn commits_graph_iri() -> &'static str {
-    static IRI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    IRI.get_or_init(|| crate::git::graph_uri("commits"))
-}
 
 fn now_graph_iri() -> &'static str {
     static IRI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
@@ -993,40 +692,17 @@ fn write_document_dates(store: &Store, root: &std::path::Path, from: Option<&str
 /// store without them is a store no reader mistakes for a finished one.
 const SYNC_MARKER_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/git2/ordinalDerived";
 
-/// How the git2 layer goes into the store.
-enum Git2Load {
-    /// An append's load (#45): leaves every git graph exactly as a whole
-    /// reload would, but writes only the quads that differ.
-    Diffed,
-    /// A full rebuild's load: bounded batches, the sync marker last (#15).
-    /// One transaction held the whole layer in memory at about 3 KB a quad
-    /// (measured: 1.03M quads, +2.9 GB), most of it the file tree.
-    BatchedMarkerLast,
-}
-
-/// Regenerate the git2 layer (commits/signatures/refs/filetree) and load
-/// it. Returns the number of quads.
-fn load_git2_layer(store: &Store, how: Git2Load, head_sha: &str, root: &std::path::Path) -> Outcome<usize> {
-    let previous = match how {
-        Git2Load::Diffed => previous_git_layer(root, store),
-        Git2Load::BatchedMarkerLast => None,
-    };
+/// Regenerate the git2 layer (commits, signatures, refs, files) at
+/// `head_sha` and load it, writing only the quads that differ from what the
+/// store holds. Returns the number of quads.
+fn load_git2_layer(store: &Store, head_sha: &str, root: &std::path::Path) -> Outcome<usize> {
+    let previous = previous_git_layer(root, store);
     forget_git_layer_copy(root);
     let git_nq = crate::git2_nquads::generate_git2_nquads_at(Some(head_sha));
-    let count = match how {
-        Git2Load::Diffed => {
-            load_git2_diffed(store, &git_nq, previous.as_deref())
-                .map_err(|e| Failure::new(format!("ERROR: failed to load the git layer: {e}")))?;
-            git_nq.lines().count()
-        }
-        Git2Load::BatchedMarkerLast => {
-            let mut loader = MarkerLastLoader::new(store, spo_events::REBUILD_BATCH_QUADS);
-            crate::git2_nquads::NqSink::push_str(&mut loader, &git_nq);
-            loader.finish().map_err(|e| Failure::new(format!("ERROR: failed to load the git layer: {e}")))?
-        }
-    };
+    load_git2_diffed(store, &git_nq, previous.as_deref())
+        .map_err(|e| Failure::new(format!("ERROR: failed to load the git layer: {e}")))?;
     keep_git_layer_copy(root, head_sha, &git_nq);
-    Ok(count)
+    Ok(git_nq.lines().count())
 }
 
 /// The git2 graphs an append updates in place instead of reloading: all of
@@ -1287,166 +963,6 @@ fn keep_git_layer_copy(root: &std::path::Path, head_sha: &str, git_nq: &str) {
     let _ = std::fs::write(crate::layout::git_layer_copy(root), text);
 }
 
-/// Is this N-Quads line a sync-marker quad? (`<s> <p> o <g> .` — the
-/// subject is an IRI, so the predicate is the second space-separated term.)
-fn is_sync_marker_line(line: &str) -> bool {
-    line.split_once(' ')
-        .and_then(|(_, rest)| rest.strip_prefix('<'))
-        .and_then(|rest| rest.strip_prefix(SYNC_MARKER_PREDICATE))
-        .is_some_and(|rest| rest.starts_with("> "))
-}
-
-/// Takes N-Quads text as it is produced and loads it `batch_quads` lines per
-/// store transaction, holding back the sync-marker quads for one final
-/// transaction ([`MarkerLastLoader::finish`]). The git2 layer carries no
-/// blank nodes, so where a batch ends changes nothing that is stored.
-struct MarkerLastLoader<'a> {
-    store: &'a Store,
-    batch_quads: usize,
-    /// A line still waiting for its newline.
-    carry: String,
-    batch: String,
-    held: usize,
-    marker: String,
-    lines: usize,
-    /// The first load failure; nothing is loaded after it.
-    error: Option<String>,
-}
-
-impl<'a> MarkerLastLoader<'a> {
-    fn new(store: &'a Store, batch_quads: usize) -> Self {
-        MarkerLastLoader {
-            store,
-            batch_quads: batch_quads.max(1),
-            carry: String::new(),
-            batch: String::new(),
-            held: 0,
-            marker: String::new(),
-            lines: 0,
-            error: None,
-        }
-    }
-
-    fn line(&mut self, line: &str) {
-        if line.trim().is_empty() {
-            return;
-        }
-        self.lines += 1;
-        if is_sync_marker_line(line) {
-            self.marker.push_str(line);
-            return;
-        }
-        self.batch.push_str(line);
-        self.held += 1;
-        if self.held >= self.batch_quads {
-            self.load_batch();
-        }
-    }
-
-    fn load_batch(&mut self) {
-        if self.error.is_none()
-            && let Err(e) = self
-                .store
-                .load_from_reader(RdfFormat::NQuads, Cursor::new(self.batch.as_bytes()))
-        {
-            self.error = Some(e.to_string());
-        }
-        self.batch.clear();
-        self.held = 0;
-    }
-
-    /// Load what is left, then — only if every batch loaded — the marker.
-    /// Returns the number of quad lines taken.
-    fn finish(mut self) -> Result<usize, String> {
-        let last = std::mem::take(&mut self.carry);
-        if !last.is_empty() {
-            self.line(&format!("{last}\n"));
-        }
-        self.load_batch();
-        if let Some(e) = self.error {
-            return Err(e);
-        }
-        self.store
-            .load_from_reader(RdfFormat::NQuads, Cursor::new(self.marker.as_bytes()))
-            .map_err(|e| e.to_string())?;
-        Ok(self.lines)
-    }
-}
-
-impl crate::git2_nquads::NqSink for MarkerLastLoader<'_> {
-    fn push_str(&mut self, text: &str) {
-        let mut rest = text;
-        while let Some(end) = rest.find('\n') {
-            let (head, tail) = rest.split_at(end + 1);
-            if self.carry.is_empty() {
-                self.line(head);
-            } else {
-                self.carry.push_str(head);
-                let whole = std::mem::take(&mut self.carry);
-                self.line(&whole);
-            }
-            rest = tail;
-        }
-        self.carry.push_str(rest);
-    }
-}
-
-/// How many facts the HISTORY says are true right now — the derived half of
-/// the state-parity check, compared against `base_count` (what the base layer
-/// actually holds). A disagreement means the store is corrupt.
-///
-/// ── Why this shape (2026-08-23) ──────────────────────────────────────────
-/// A statement is live when its LATEST assertion is later than its LATEST
-/// retraction (and trivially live when it was never retracted). Two grouped
-/// MAX aggregates and one comparison — each side scanned once.
-///
-/// The previous formulation asked the equivalent question the other way:
-/// "does SOME assertion of this statement have no retraction at-or-after
-/// it?", as a correlated FILTER NOT EXISTS carrying a two-graph join. The
-/// planner ran that inner join once per candidate assertion, so cost grew
-/// with events SQUARED while the aggregate form grows linearly. Measured
-/// head-to-head on real stores, same answer both ways:
-///
-/// ```text
-/// W4R3Z (24k quads,  7,237 events):   4,322 ms →     139 ms   (31x)
-/// lUX (479k quads, 132,456 events): 844,446 ms →   1,560 ms  (541x)
-/// ```
-///
-/// On lUX that one query WAS a one-commit sync: 14m04s of a 14m44s run.
-///
-/// EQUIVALENCE (the claim the tests below pin, including the boundary):
-///   - maxAssert > maxRetract → the assertion at maxAssert has nothing
-///     at-or-after it, so the old query counts it. Live both ways.
-///   - maxAssert <= maxRetract → EVERY assertion has the retraction at
-///     maxRetract at-or-after it, so the old query counts none of them.
-///     Dead both ways — including maxAssert == maxRetract, i.e. asserted
-///     and retracted in the SAME commit, which both forms treat as dead.
-///   - Never asserted → neither form counts it (both are driven by asserts).
-///
-/// Verify no longer runs this query: [`history_counts`] replaced it (#49),
-/// and the tests keep it as the oracle the one-pass count must agree with.
-#[cfg(test)]
-const DERIVED_COUNT_Q: &str = "\
-PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> \
-PREFIX gl: <https://repolex.ai/ontology/git-lex/> \
-PREFIX g2: <https://repolex.ai/ontology/git-lex/git2/> \
-SELECT (COUNT(*) AS ?n) WHERE { \
-  { SELECT ?tt (MAX(?oa) AS ?maxA) WHERE { \
-      GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?a rdf:reifies ?tt ; gl:assertedIn ?ca } \
-      GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> { ?ca g2:ordinalDerived ?oa } \
-    } GROUP BY ?tt } \
-  OPTIONAL { SELECT ?tt (MAX(?orr) AS ?maxR) WHERE { \
-      GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?r rdf:reifies ?tt ; gl:retractedIn ?cr } \
-      GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> { ?cr g2:ordinalDerived ?orr } \
-    } GROUP BY ?tt } \
-  FILTER(!BOUND(?maxR) || ?maxR < ?maxA) }";
-
-/// What the one-graph walk did, for the now-view step after it.
-struct OnegraphPhase {
-    /// Statements this append asserted or retracted (empty on a rebuild).
-    changed_statements: std::collections::HashSet<String>,
-}
-
 /// The resume point, or None when it cannot be resumed from.
 ///
 /// Belt-and-braces on top of the main-only gate: a resume commit that is
@@ -1455,7 +971,7 @@ struct OnegraphPhase {
 /// ref). Never walk past it — fall back to a full rebuild. Decided here,
 /// before any store write, because a full rebuild orders its writes
 /// differently from an append (see cmd_sync).
-fn validated_resume(root: &std::path::Path, resume_sha: Option<String>, head_sha: &str) -> Option<String> {
+fn validated_previous(root: &std::path::Path, resume_sha: Option<String>, head_sha: &str) -> Option<String> {
     let sha = resume_sha?;
     let commit_exists = Command::new("git")
         .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
@@ -1474,7 +990,7 @@ fn validated_resume(root: &std::path::Path, resume_sha: Option<String>, head_sha
         return Some(sha);
     }
     eprintln!(
-        "warning: one-graph resume commit {sha} is gone or not an ancestor of HEAD (history rewritten?) — FULL one-graph rebuild"
+        "note: the commit last synced to, {sha}, is gone or no longer leads to HEAD (history rewritten?), so everything is read again"
     );
     None
 }
@@ -1482,7 +998,7 @@ fn validated_resume(root: &std::path::Path, resume_sha: Option<String>, head_sha
 /// The one-graph walk: append the new commits' statement events (or, with
 /// no resume point, rebuild the graph from the first commit). `resume_sha`
 /// has been through [`validated_resume`].
-fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<String>, ctx: &crate::nquad::ResolverContext, head_sha: &str) -> Outcome<OnegraphPhase> {
+fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<String>, ctx: &crate::nquad::ResolverContext, head_sha: &str) -> Outcome {
     let one_graph_uri = format!("<{}>", spo_events::lexhistory_graph_iri());
 
     // A rev-list failure must NOT read as "no new commits" — that would make
@@ -1534,7 +1050,6 @@ fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<
                 );
             }
 
-    let mut changed_statements = std::collections::HashSet::new();
     if !shas.is_empty() {
         let commits = match spo_events::collect_commits_from_shas(&shas, horizon_start.as_deref()) {
             Ok(c) => c,
@@ -1580,184 +1095,11 @@ fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<
             outcome.events_seen,
             outcome.events_emitted
         );
-        changed_statements = outcome.changed_statements;
     } else {
         println!("One graph: up to date.");
     }
-    Ok(OnegraphPhase { changed_statements })
+    Ok(())
 }
-
-/// Type the one graph for discovery, then prove the store coherent — every
-/// sync, or the sync aborts. Reads the commits graph, so it runs after the
-/// git2 layer is loaded.
-/// The base-layer fact count verify compares with the derived count. MINUS
-/// anti-join (2026-08-26 rewrite; oracle in coherence_query_tests): one hash
-/// anti-join on ?s instead of a correlated NOT EXISTS probe per triple (479k
-/// on lUX). Equivalent because the right side binds exactly the shared ?s.
-const BASE_COUNT_Q: &str = "SELECT (COUNT(*) AS ?n) WHERE { GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { \
-   ?s ?p ?o . \
-   FILTER(?p != <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies>) \
-   MINUS { ?s a <https://repolex.ai/ontology/git-lex/SpoEvent> } } }";
-
-/// What verify reads from the history graph's events (#49).
-#[derive(Debug, PartialEq)]
-struct HistoryCounts {
-    /// SpoEvents with more than one statement, more than one assert or
-    /// retract, or both directions.
-    integrity_bad: u64,
-    /// Distinct commits that events name and the commits graph lacks.
-    dangling: u64,
-    /// Statements whose latest assert (by commit ordinal) is later than
-    /// their latest retract: the facts the history derives as current.
-    derived_live: u64,
-}
-
-/// Verify's integrity, dangling-commit and derived-count checks in one pass
-/// over three predicates of the history graph and the commit ordinals.
-///
-/// Each count equals its SPARQL formulation (the oracles in
-/// `derived_count_tests` and `coherence_query_tests`). `derived_live` is
-/// exact for integrity-clean events, which is the only case verify reads it
-/// in: an integrity failure aborts first.
-fn history_counts(store: &Store) -> Result<HistoryCounts, String> {
-    use oxigraph::model::{GraphNameRef, NamedNodeRef, NamedOrBlankNode, NamedOrBlankNodeRef, Term};
-    use std::collections::{HashMap, HashSet};
-
-    const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
-    let lh = GraphNameRef::from(NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri()));
-    let cg = GraphNameRef::from(NamedNodeRef::new_unchecked(commits_graph_iri()));
-    let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
-    let asserted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_ASSERTED_IN);
-    let retracted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_RETRACTED_IN);
-    let ordinal_p = NamedNodeRef::new_unchecked(SYNC_MARKER_PREDICATE);
-
-    // Commit → its ordinal (the largest, if a commit somehow has two: the
-    // SPARQL took MAX over every pairing). An ordinal that is not an
-    // xsd:integer is kept as None: the commit is still present for the
-    // dangling check, and the derived count refuses to guess its order.
-    let mut ordinal: HashMap<Term, Option<i64>> = HashMap::new();
-    for q in store.quads_for_pattern(None, Some(ordinal_p), None, Some(cg)) {
-        let q = q.map_err(|e| e.to_string())?;
-        let v = match &q.object {
-            Term::Literal(lit) if lit.datatype().as_str() == XSD_INTEGER => lit.value().parse::<i64>().ok(),
-            _ => None,
-        };
-        let slot = ordinal.entry(Term::from(q.subject)).or_insert(v);
-        *slot = match (*slot, v) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            _ => None,
-        };
-    }
-    let order_of = |c: &Term| -> Result<Option<i64>, String> {
-        match ordinal.get(c) {
-            None => Ok(None),
-            Some(Some(o)) => Ok(Some(*o)),
-            Some(None) => Err(format!("commit {c} has an ordinal that is not an xsd:integer")),
-        }
-    };
-
-    // The three predicate scans are independent; each decodes a few hundred
-    // thousand quads on a large soul (lUX: 390k events), so they run side by
-    // side. Per scan: subject → (the object seen, how many objects).
-    type Scan<V> = Result<HashMap<NamedOrBlankNode, (V, u32)>, String>;
-    let scan_directions = |pred: NamedNodeRef<'_>| -> Scan<Term> {
-        let mut out: HashMap<NamedOrBlankNode, (Term, u32)> = HashMap::new();
-        for q in store.quads_for_pattern(None, Some(pred), None, Some(lh)) {
-            let q = q.map_err(|e| e.to_string())?;
-            let slot = out.entry(q.subject).or_insert((q.object, 0));
-            slot.1 += 1;
-        }
-        Ok(out)
-    };
-    // Statements are triple terms; each distinct one gets a small number.
-    let scan_statements = || -> Scan<u32> {
-        let mut ids: HashMap<Term, u32> = HashMap::new();
-        let mut out: HashMap<NamedOrBlankNode, (u32, u32)> = HashMap::new();
-        for q in store.quads_for_pattern(None, Some(reifies), None, Some(lh)) {
-            let q = q.map_err(|e| e.to_string())?;
-            let next = ids.len() as u32;
-            let id = *ids.entry(q.object).or_insert(next);
-            let slot = out.entry(q.subject).or_insert((id, 0));
-            slot.1 += 1;
-        }
-        Ok(out)
-    };
-    let (statements, asserted, retracted) = std::thread::scope(|sc| {
-        let st = sc.spawn(scan_statements);
-        let re = sc.spawn(|| scan_directions(retracted_in));
-        let asr = scan_directions(asserted_in);
-        (
-            st.join().unwrap_or_else(|_| Err("statement scan panicked".into())),
-            asr,
-            re.join().unwrap_or_else(|_| Err("retraction scan panicked".into())),
-        )
-    });
-    let (statements, asserted, retracted) = (statements?, asserted?, retracted?);
-
-    // Integrity: distinct events with two statements, two asserts, two
-    // retracts, or both directions.
-    let mut bad: HashSet<&NamedOrBlankNode> = HashSet::new();
-    bad.extend(statements.iter().filter(|(_, (_, n))| *n > 1).map(|(e, _)| e));
-    bad.extend(asserted.iter().filter(|(e, (_, n))| *n > 1 || retracted.contains_key(*e)).map(|(e, _)| e));
-    bad.extend(retracted.iter().filter(|(_, (_, n))| *n > 1).map(|(e, _)| e));
-    let integrity_bad = bad.len() as u64;
-
-    // Dangling: a named commit with no quad at all in the commits graph.
-    let named: HashSet<&Term> = asserted.values().chain(retracted.values()).map(|(c, _)| c).collect();
-    let mut dangling = 0u64;
-    for c in named {
-        if ordinal.contains_key(c) {
-            continue;
-        }
-        let present = match c {
-            Term::NamedNode(n) => store
-                .quads_for_pattern(Some(NamedOrBlankNodeRef::from(n.as_ref())), None, None, Some(cg))
-                .next()
-                .is_some(),
-            Term::BlankNode(b) => store
-                .quads_for_pattern(Some(NamedOrBlankNodeRef::from(b.as_ref())), None, None, Some(cg))
-                .next()
-                .is_some(),
-            _ => false, // a literal or triple term can be no commit's subject
-        };
-        if !present {
-            dangling += 1;
-        }
-    }
-
-    // Derived: per statement, the latest assert against the latest retract,
-    // counting only events whose commit has an ordinal (the SPARQL joined on
-    // it). Live when asserted and never retracted after.
-    let mut latest: HashMap<u32, (Option<i64>, Option<i64>)> = HashMap::new();
-    for (event, (stmt, _)) in &statements {
-        if let Some((c, _)) = asserted.get(event)
-            && let Some(o) = order_of(c)?
-        {
-            let slot = &mut latest.entry(*stmt).or_default().0;
-            *slot = Some(slot.map_or(o, |m| m.max(o)));
-        }
-        if let Some((c, _)) = retracted.get(event)
-            && let Some(o) = order_of(c)?
-        {
-            let slot = &mut latest.entry(*stmt).or_default().1;
-            *slot = Some(slot.map_or(o, |m| m.max(o)));
-        }
-    }
-    let derived_live = latest
-        .values()
-        .filter(|(a, r)| match (a, r) {
-            (Some(_), None) => true,
-            (Some(a), Some(r)) => r < a,
-            _ => false,
-        })
-        .count() as u64;
-
-    Ok(HistoryCounts { integrity_bad, dangling, derived_live })
-}
-
-/// What to type when the end-of-sync check finds a broken store: the same
-/// steps as "Rebuilding" in docs/using/history.md.
-const REBUILD_HINT: &str = "To rebuild the store from your git history: run `gitlexd stop`, delete .lex/_ignore/oxigraph, then run `git lex sync`.";
 
 /// Where `git lex sync --rebuild` leaves its request for the next sync.
 pub fn rebuild_note(root: &std::path::Path) -> std::path::PathBuf {
@@ -1859,207 +1201,6 @@ fn describe_graphs(store: &Store) -> Result<(), String> {
         write_default_graph_statement(store, NOW_COPY_PREDICATE, &mark)?;
     }
     Ok(())
-}
-
-/// `scope`: None proves the whole store (a full rebuild); Some proves just
-/// these statements (an append: what its walk asserted or retracted).
-fn verify_onegraph(store: &Store, scope: Option<&std::collections::HashSet<String>>) -> Outcome {
-    describe_graphs(store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
-
-    if let Some(statements) = scope {
-        let checks = match statement_checks(store, statements) {
-            Ok(c) => c,
-            Err(e) => {
-                return Err(Failure::new(format!("ERROR: the store check at the end of sync could not run ({e}), so this sync is not trusted. Run `git lex sync` again. If it fails the same way: {REBUILD_HINT}")));
-            }
-        };
-        if checks.integrity_bad > 0 {
-            return Err(Failure::new(format!(
-                "ERROR: the store's history is damaged: {} history record(s) for the facts this save changed do not name exactly one fact, or do not say whether it was added or removed. This comes from a bug in git-lex, not from your files. {REBUILD_HINT}",
-                checks.integrity_bad
-            )));
-        }
-        if checks.dangling > 0 {
-            return Err(Failure::new(format!("ERROR: the store's history names {} commit(s) that are missing from its list of commits. This comes from a bug in git-lex, not from your files. {REBUILD_HINT}", checks.dangling)));
-        }
-        if checks.mismatched > 0 {
-            return Err(Failure::new(format!("ERROR: {} of the {} fact(s) this save changed are stored as current when their history says they are not, or the other way round. This comes from a bug in git-lex, not from your files. {REBUILD_HINT}", checks.mismatched, statements.len())));
-        }
-        return Ok(());
-    }
-
-    let count_q = |q: &str| -> Option<u64> {
-        match crate::eval_query(store, q) {
-            Ok(oxigraph::sparql::QueryResults::Solutions(mut sols)) => sols
-                .next()
-                .and_then(|r| r.ok())
-                .and_then(|r| r.get("n").map(|t| t.to_string()))
-                .and_then(|v| v.split('"').nth(1).and_then(|x| x.parse().ok())),
-            _ => None,
-        }
-    };
-    // Three of the four checks come from ONE pass over the history graph's
-    // event predicates (#49): structural integrity, dangling commits and the
-    // derived fact count. Same checks, same answers as the SPARQL they
-    // replace (kept in the tests as oracles); on lUX the three queries took
-    // about 8 s of every sync. The check failing to RUN is itself a failure:
-    // an unverified graph must not report a successful sync. The fourth
-    // check, the base-fact count (a SPARQL anti-join), runs alongside it.
-    let (counts, base_count) = std::thread::scope(|sc| {
-        let pass = sc.spawn(|| history_counts(store));
-        let base = count_q(&crate::git::scoped(BASE_COUNT_Q));
-        (pass.join().unwrap_or_else(|_| Err("the one-pass check panicked".into())), base)
-    });
-    let counts = match counts {
-        Ok(c) => c,
-        Err(e) => {
-            return Err(Failure::new(format!("ERROR: the store check at the end of sync could not run ({e}), so this sync is not trusted. Run `git lex sync` again. If it fails the same way: {REBUILD_HINT}")));
-        }
-    };
-    // Structural integrity (runs EVERY build): each SpoEvent has exactly one
-    // statement (rdf:reifies) and exactly one direction. A violation means a
-    // 16-hex id collision or an emitter bug — LOUD, never silently deduped.
-    if counts.integrity_bad > 0 {
-        return Err(Failure::new(format!(
-            "ERROR: the store's history is damaged: {} history record(s) do not name exactly one fact, or do not say whether it was added or removed. This comes from a bug in git-lex, not from your files. {REBUILD_HINT}",
-            counts.integrity_bad
-        )));
-    }
-    // ── Commit joins + state-parity (moved here from the `git lex verify`
-    // command, since removed — goodlux-ruled 2026-07-29: every sync proves the
-    // store coherent or aborts; the strongest corruption detector runs on
-    // every build).
-    let dangling = Some(counts.dangling);
-    let derived_count = Some(counts.derived_live);
-    match (dangling, base_count, derived_count) {
-        (Some(0), Some(b), Some(d)) if b == d => {}
-        (None, _, _) | (_, None, _) | (_, _, None) => {
-            return Err(Failure::new(format!("ERROR: the store check at the end of sync could not run, so this sync is not trusted. Run `git lex sync` again. If it fails the same way: {REBUILD_HINT}")));
-        }
-        (Some(dg), _, _) if dg > 0 => {
-            return Err(Failure::new(format!("ERROR: the store's history names {dg} commit(s) that are missing from its list of commits. This comes from a bug in git-lex, not from your files. {REBUILD_HINT}")));
-        }
-        (_, Some(b), Some(d)) => {
-            return Err(Failure::new(format!("ERROR: the store's current facts ({b}) do not match what replaying its history gives ({d}). This comes from a bug in git-lex, not from your files. {REBUILD_HINT}")));
-        }
-    }
-    Ok(())
-}
-
-/// What the store check finds for a set of statements (#49).
-#[derive(Debug, Default, PartialEq)]
-struct StatementChecks {
-    /// Events for these statements with more than one statement, more than
-    /// one assert or retract, or both directions.
-    integrity_bad: u64,
-    /// Distinct commits those events name that the commits graph lacks.
-    dangling: u64,
-    /// Statements whose presence as a plain triple in the history graph
-    /// (the current state) differs from what their events derive: current
-    /// exactly when the latest assert, by commit ordinal, is later than the
-    /// latest retract.
-    mismatched: u64,
-}
-
-/// The whole-store checks of [`history_counts`] and the base-fact count,
-/// restricted to `statements` (N-Quads lines of plain triples in the
-/// history graph). Every lookup is by a known term, so the cost follows the
-/// number of statements a save changed, not the size of the history: on
-/// lUX the whole-store form took about 4.8 s of every save (goodlux,
-/// 2026-10-04: check what the save changed; a full rebuild checks it all).
-fn statement_checks(store: &Store, statements: &std::collections::HashSet<String>) -> Result<StatementChecks, String> {
-    use oxigraph::io::RdfParser;
-    use oxigraph::model::{GraphNameRef, NamedNodeRef, NamedOrBlankNodeRef, Term, Triple};
-    use std::collections::HashSet;
-
-    const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
-    let lh = GraphNameRef::from(NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri()));
-    let cg = GraphNameRef::from(NamedNodeRef::new_unchecked(commits_graph_iri()));
-    let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
-    let asserted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_ASSERTED_IN);
-    let retracted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_RETRACTED_IN);
-    let ordinal_p = NamedNodeRef::new_unchecked(SYNC_MARKER_PREDICATE);
-
-    let mut text = String::new();
-    for line in statements {
-        text.push_str(line.trim_end());
-        text.push('\n');
-    }
-    let mut out = StatementChecks::default();
-    let mut dangling: HashSet<Term> = HashSet::new();
-    for q in RdfParser::from_format(RdfFormat::NQuads).for_reader(Cursor::new(text.as_bytes())) {
-        let q = q.map_err(|e| e.to_string())?;
-        let triple = Triple::new(q.subject, q.predicate, q.object);
-        let term = Term::from(triple.clone());
-        let mut latest_assert: Option<i64> = None;
-        let mut latest_retract: Option<i64> = None;
-        for ev in store.quads_for_pattern(None, Some(reifies), Some(term.as_ref()), Some(lh)) {
-            let ev = ev.map_err(|e| e.to_string())?;
-            let e = NamedOrBlankNodeRef::from(&ev.subject);
-            let count = |p: NamedNodeRef<'_>| -> Result<Vec<Term>, String> {
-                store
-                    .quads_for_pattern(Some(e), Some(p), None, Some(lh))
-                    .map(|q| q.map(|q| q.object).map_err(|e| e.to_string()))
-                    .collect()
-            };
-            let statements_of = count(reifies)?;
-            let asserts = count(asserted_in)?;
-            let retracts = count(retracted_in)?;
-            if statements_of.len() > 1 || asserts.len() > 1 || retracts.len() > 1 || (!asserts.is_empty() && !retracts.is_empty()) {
-                out.integrity_bad += 1;
-                continue;
-            }
-            for (commits, latest) in [(&asserts, &mut latest_assert), (&retracts, &mut latest_retract)] {
-                for c in commits {
-                    let Term::NamedNode(cn) = c else {
-                        dangling.insert(c.clone());
-                        continue;
-                    };
-                    let mut ord: Option<Option<i64>> = None;
-                    for oq in store.quads_for_pattern(Some(cn.as_ref().into()), Some(ordinal_p), None, Some(cg)) {
-                        let v = match oq.map_err(|e| e.to_string())?.object {
-                            Term::Literal(lit) if lit.datatype().as_str() == XSD_INTEGER => lit.value().parse::<i64>().ok(),
-                            _ => None,
-                        };
-                        ord = Some(match (ord, v) {
-                            (None, v) => v,
-                            (Some(Some(a)), Some(b)) => Some(a.max(b)),
-                            _ => None,
-                        });
-                    }
-                    match ord {
-                        Some(Some(o)) => *latest = Some(latest.map_or(o, |l| l.max(o))),
-                        Some(None) => return Err(format!("commit {c} has an ordinal that is not an xsd:integer")),
-                        None => {
-                            let present = store
-                                .quads_for_pattern(Some(cn.as_ref().into()), None, None, Some(cg))
-                                .next()
-                                .is_some();
-                            if !present {
-                                dangling.insert(c.clone());
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        let live = match (latest_assert, latest_retract) {
-            (Some(a), Some(r)) => r < a,
-            (Some(_), None) => true,
-            _ => false,
-        };
-        let stored = store.contains(oxigraph::model::QuadRef::new(
-            triple.subject.as_ref(),
-            triple.predicate.as_ref(),
-            triple.object.as_ref(),
-            lh,
-        )).map_err(|e| e.to_string())?;
-        if live != stored {
-            out.mismatched += 1;
-        }
-    }
-    out.dangling = dangling.len() as u64;
-    Ok(out)
 }
 
 /// The branch HEAD is on, or None when detached.
@@ -2239,474 +1380,6 @@ mod dev_horizon_tests {
     }
 }
 
-#[cfg(test)]
-mod derived_count_tests {
-    use super::*;
-    use oxigraph::store::Store;
-
-    /// The formulation `DERIVED_COUNT_Q` replaced (2026-08-23). Kept HERE, in
-    /// the tests only, as the ORACLE: every fixture asserts new == old, so the
-    /// rewrite is proved equivalent rather than pinned to a number someone
-    /// later "fixes" to match a regression.
-    const OLD_DERIVED_COUNT_Q: &str = "\
-PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> \
-PREFIX gl: <https://repolex.ai/ontology/git-lex/> \
-PREFIX g2: <https://repolex.ai/ontology/git-lex/git2/> \
-SELECT (COUNT(DISTINCT ?tt) AS ?n) WHERE { \
-  GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?a rdf:reifies ?tt ; gl:assertedIn ?ca } \
-  GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> { ?ca g2:ordinalDerived ?oa } \
-  FILTER NOT EXISTS { \
-    GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?r rdf:reifies ?tt ; gl:retractedIn ?cr } \
-    GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> { ?cr g2:ordinalDerived ?or } \
-    FILTER(?or >= ?oa) } }";
-
-    fn count(store: &Store, q: &str) -> u64 {
-        match crate::eval_query(store, q) {
-            Ok(oxigraph::sparql::QueryResults::Solutions(mut sols)) => sols
-                .next()
-                .and_then(|r| r.ok())
-                .and_then(|r| r.get("n").map(|t| t.to_string()))
-                .and_then(|v| v.split('"').nth(1).and_then(|x| x.parse().ok()))
-                .expect("count query returned no usable row"),
-            other => panic!("count query failed: {:?}", other.is_ok()),
-        }
-    }
-
-    /// Build a store from a list of `(statement_id, direction, commit_ordinal)`
-    /// events. Each statement is a distinct reified triple; each ordinal is a
-    /// distinct commit in the commits graph. `dir` is "a" (assert) or "r".
-    fn store_with(events: &[(&str, &str, i64)]) -> Store {
-        let store = Store::new().unwrap();
-        let lh = "https://repolex.ai/git-lex/LexHistoryGraph";
-        let cg = "https://repolex.ai/git-lex/NamedGraph/commits";
-        let mut nq = String::new();
-        let mut ordinals: Vec<i64> = events.iter().map(|(_, _, o)| *o).collect();
-        ordinals.sort_unstable();
-        ordinals.dedup();
-        for o in &ordinals {
-            nq.push_str(&format!(
-                "<https://ex/c{o}> <https://repolex.ai/ontology/git-lex/git2/ordinalDerived> \
-                 \"{o}\"^^<http://www.w3.org/2001/XMLSchema#integer> <{cg}> .\n"
-            ));
-        }
-        for (i, (stmt, dir, ord)) in events.iter().enumerate() {
-            let pred = if *dir == "a" { "assertedIn" } else { "retractedIn" };
-            // One event node per event; all events for a statement reify the
-            // SAME triple term, which is what makes them the same statement.
-            nq.push_str(&format!(
-                "<https://ex/e{i}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies> \
-                 <<( <https://ex/s{stmt}> <https://ex/p> \"v{stmt}\" )>> <{lh}> .\n\
-                 <https://ex/e{i}> <https://repolex.ai/ontology/git-lex/{pred}> \
-                 <https://ex/c{ord}> <{lh}> .\n"
-            ));
-        }
-        store
-            .load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes()))
-            .expect("fixture n-quads failed to load");
-        store
-    }
-
-    fn assert_agree(events: &[(&str, &str, i64)], expected_live: u64) {
-        let store = store_with(events);
-        let new = count(&store, DERIVED_COUNT_Q);
-        let old = count(&store, OLD_DERIVED_COUNT_Q);
-        assert_eq!(new, old, "rewrite disagrees with the oracle on {events:?}");
-        assert_eq!(new, expected_live, "wrong live count for {events:?}");
-        let pass = history_counts(&store).expect("one-pass counts failed");
-        assert_eq!(pass.derived_live, new, "one-pass derived count disagrees with the oracle on {events:?}");
-    }
-
-    #[test]
-    fn asserted_never_retracted_is_live() {
-        assert_agree(&[("1", "a", 1), ("2", "a", 2)], 2);
-    }
-
-    #[test]
-    fn retracted_after_assert_is_dead() {
-        assert_agree(&[("1", "a", 1), ("1", "r", 2)], 0);
-    }
-
-    /// THE BOUNDARY: asserted and retracted in the SAME commit. The old form
-    /// kills it via `?or >= ?oa`; the new form via `maxR < maxA` being false
-    /// on equality. Both say dead — this is the case a careless rewrite to
-    /// `>` / `<=` would silently flip.
-    #[test]
-    fn assert_and_retract_in_same_commit_is_dead() {
-        assert_agree(&[("1", "a", 5), ("1", "r", 5)], 0);
-    }
-
-    #[test]
-    fn re_asserted_after_retract_is_live_again() {
-        assert_agree(&[("1", "a", 1), ("1", "r", 2), ("1", "a", 3)], 1);
-    }
-
-    /// Retract lands BETWEEN two asserts: latest assert (5) beats latest
-    /// retract (3), so live. The old form finds the assert at 5 has nothing
-    /// at-or-after it; the new form compares 5 > 3.
-    #[test]
-    fn interleaved_events_follow_the_latest() {
-        assert_agree(&[("1", "a", 1), ("1", "r", 3), ("1", "a", 5)], 1);
-    }
-
-    /// Same shape, but the last event is the retraction — dead both ways.
-    #[test]
-    fn interleaved_ending_in_retract_is_dead() {
-        assert_agree(&[("1", "a", 1), ("1", "a", 3), ("1", "r", 5)], 0);
-    }
-
-    #[test]
-    fn mixed_population_counts_only_the_live() {
-        assert_agree(
-            &[
-                ("1", "a", 1),                              // live
-                ("2", "a", 1), ("2", "r", 2),               // dead
-                ("3", "a", 1), ("3", "r", 2), ("3", "a", 4), // live again
-                ("4", "a", 7), ("4", "r", 7),               // dead, same commit
-            ],
-            2,
-        );
-    }
-
-    #[test]
-    fn empty_graph_counts_zero() {
-        assert_agree(&[], 0);
-    }
-
-    /// A retraction with no assertion anywhere is not a live fact — neither
-    /// form is driven by retractions, so both ignore it.
-    #[test]
-    fn retract_without_assert_is_not_live() {
-        assert_agree(&[("1", "r", 2)], 0);
-    }
-}
-
-#[cfg(test)]
-mod coherence_query_tests {
-    use oxigraph::io::RdfFormat;
-    use oxigraph::store::Store;
-    use std::io::Cursor;
-
-    const LH: &str = "https://repolex.ai/git-lex/LexHistoryGraph";
-    const CG: &str = "https://repolex.ai/git-lex/NamedGraph/commits";
-    const GL: &str = "https://repolex.ai/ontology/git-lex/";
-    const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
-
-    /// The three formulations replaced 2026-08-26, kept as ORACLES —
-    /// every fixture asserts new == old (same discipline as
-    /// derived_count_tests; the rewrite is proved, not pinned to numbers).
-    fn old_dangling() -> String {
-        format!(
-            "SELECT (COUNT(DISTINCT ?c) AS ?n) WHERE {{ GRAPH <{LH}> {{ \
-               {{ ?e <{GL}assertedIn> ?c }} UNION {{ ?e <{GL}retractedIn> ?c }} }} \
-               FILTER NOT EXISTS {{ GRAPH <{CG}> {{ ?c ?p ?o }} }} }}"
-        )
-    }
-    fn new_dangling() -> String {
-        format!(
-            "SELECT (COUNT(*) AS ?n) WHERE {{ \
-               {{ SELECT DISTINCT ?c WHERE {{ GRAPH <{LH}> {{ \
-                    {{ ?e <{GL}assertedIn> ?c }} UNION {{ ?e <{GL}retractedIn> ?c }} }} }} }} \
-               FILTER NOT EXISTS {{ GRAPH <{CG}> {{ ?c ?p ?o }} }} }}"
-        )
-    }
-    fn old_base() -> String {
-        format!(
-            "SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{LH}> {{ ?s ?p ?o . \
-               FILTER NOT EXISTS {{ ?s a <{GL}SpoEvent> }} \
-               FILTER(?p != <{RDF}reifies>) }} }}"
-        )
-    }
-    fn new_base() -> String {
-        format!(
-            "SELECT (COUNT(*) AS ?n) WHERE {{ GRAPH <{LH}> {{ ?s ?p ?o . \
-               FILTER(?p != <{RDF}reifies>) \
-               MINUS {{ ?s a <{GL}SpoEvent> }} }} }}"
-        )
-    }
-    fn old_integrity() -> String {
-        format!(
-            "SELECT (COUNT(DISTINCT ?e) AS ?bad) WHERE {{ GRAPH <{LH}> {{ \
-               {{ ?e <{GL}assertedIn> ?a ; <{GL}retractedIn> ?r }} UNION \
-               {{ ?e <{RDF}reifies> ?t1 , ?t2 . FILTER(?t1 != ?t2) }} UNION \
-               {{ ?e <{GL}assertedIn> ?c1 , ?c2 . FILTER(?c1 != ?c2) }} UNION \
-               {{ ?e <{GL}retractedIn> ?d1 , ?d2 . FILTER(?d1 != ?d2) }} }} }}"
-        )
-    }
-    fn new_integrity() -> String {
-        format!(
-            "SELECT (COUNT(DISTINCT ?e) AS ?bad) WHERE {{ \
-               {{ GRAPH <{LH}> {{ ?e <{GL}assertedIn> ?a ; <{GL}retractedIn> ?r }} }} UNION \
-               {{ SELECT ?e WHERE {{ GRAPH <{LH}> {{ ?e <{RDF}reifies> ?t }} }} GROUP BY ?e HAVING(COUNT(?t) > 1) }} UNION \
-               {{ SELECT ?e WHERE {{ GRAPH <{LH}> {{ ?e <{GL}assertedIn> ?c }} }} GROUP BY ?e HAVING(COUNT(?c) > 1) }} UNION \
-               {{ SELECT ?e WHERE {{ GRAPH <{LH}> {{ ?e <{GL}retractedIn> ?d }} }} GROUP BY ?e HAVING(COUNT(?d) > 1) }} }}"
-        )
-    }
-
-    fn store_from(nq: &str) -> Store {
-        let store = Store::new().unwrap();
-        store.load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes())).unwrap();
-        store
-    }
-
-    fn n(store: &Store, q: &str) -> u64 {
-        match crate::eval_query(store, q) {
-            Ok(oxigraph::sparql::QueryResults::Solutions(mut sols)) => sols
-                .next().and_then(|r| r.ok())
-                .and_then(|r| r.iter().next().map(|(_, t)| t.to_string()))
-                .and_then(|v| v.split('"').nth(1).and_then(|x| x.parse().ok()))
-                .expect("no count row"),
-            _ => panic!("query failed"),
-        }
-    }
-
-    fn agree(store: &Store, old: &str, new: &str, expected: u64, what: &str) {
-        let o = n(store, old);
-        let nw = n(store, new);
-        assert_eq!(nw, o, "{what}: rewrite disagrees with oracle");
-        assert_eq!(nw, expected, "{what}: wrong count");
-        // Verify reads integrity and dangling from the one-pass counts (#49).
-        let pass = super::history_counts(store).expect("one-pass counts failed");
-        if what.starts_with("dangling") {
-            assert_eq!(pass.dangling, nw, "{what}: one-pass count disagrees with oracle");
-        }
-        if what.starts_with("integrity") {
-            assert_eq!(pass.integrity_bad, nw, "{what}: one-pass count disagrees with oracle");
-        }
-    }
-
-    /// Random histories, checked against the SPARQL oracles: integrity on
-    /// every population, dangling and the derived count on clean ones (the
-    /// only case verify reads them in — an integrity failure aborts first).
-    /// The scoped store check (#49) against the whole-store one, on random
-    /// histories: the same integrity verdict on damaged ones; on clean ones
-    /// the same dangling count, and a base layer built from the events
-    /// passes both, while each statement flipped (current when it should not
-    /// be, or missing when it should be there) is caught exactly once.
-    #[test]
-    fn scoped_check_agrees_with_whole_store_on_random_histories() {
-        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
-        let mut next = |m: u64| -> u64 {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed % m
-        };
-        let int = "^^<http://www.w3.org/2001/XMLSchema#integer>";
-        for round in 0..400 {
-            let dirty = round % 4 == 0;
-            let commits = 1 + next(6);
-            let mut nq = String::new();
-            let mut ord: Vec<Option<u64>> = Vec::new();
-            for c in 0..commits {
-                if next(12) == 0 {
-                    ord.push(None); // missing from the commits graph
-                } else {
-                    let o = 1 + next(5);
-                    ord.push(Some(o));
-                    nq.push_str(&format!("<https://ex/c{c}> <{GL}git2/ordinalDerived> \"{o}\"{int} <{CG}> .\n"));
-                }
-            }
-            let mut latest: std::collections::HashMap<u64, (Option<u64>, Option<u64>)> = Default::default();
-            for e in 0..next(14) {
-                let stmt = next(5);
-                nq.push_str(&format!("<https://ex/e{e}> <{RDF}type> <{GL}SpoEvent> <{LH}> .\n"));
-                nq.push_str(&format!(
-                    "<https://ex/e{e}> <{RDF}reifies> <<( <https://ex/s{stmt}> <https://ex/p> \"v{stmt}\" )>> <{LH}> .\n"
-                ));
-                let c = next(commits);
-                let assert = next(2) == 0;
-                let dir = if assert { "assertedIn" } else { "retractedIn" };
-                nq.push_str(&format!("<https://ex/e{e}> <{GL}{dir}> <https://ex/c{c}> <{LH}> .\n"));
-                let slot = latest.entry(stmt).or_default();
-                if let Some(o) = ord[c as usize] {
-                    let side = if assert { &mut slot.0 } else { &mut slot.1 };
-                    *side = Some(side.map_or(o, |x| x.max(o)));
-                }
-                if dirty && next(3) == 0 {
-                    nq.push_str(&match next(3) {
-                        0 => format!("<https://ex/e{e}> <{RDF}reifies> <<( <https://ex/s{}> <https://ex/p> \"v{}\" )>> <{LH}> .\n", (stmt + 1) % 5, (stmt + 1) % 5),
-                        1 => format!("<https://ex/e{e}> <{GL}assertedIn> <https://ex/c{}> <{LH}> .\n", next(commits)),
-                        _ => format!("<https://ex/e{e}> <{GL}retractedIn> <https://ex/c{}> <{LH}> .\n", next(commits)),
-                    });
-                }
-            }
-            // The base layer as the walk would leave it, then some flips.
-            let mut flips = 0u64;
-            let mut scope = std::collections::HashSet::new();
-            for stmt in 0..5u64 {
-                let line = format!("<https://ex/s{stmt}> <https://ex/p> \"v{stmt}\" <{LH}> .");
-                let live = match latest.get(&stmt) {
-                    Some((Some(a), Some(r))) => r < a,
-                    Some((Some(_), None)) => true,
-                    _ => false,
-                };
-                let flip = next(5) == 0;
-                if live != flip {
-                    nq.push_str(&line);
-                    nq.push('\n');
-                }
-                if flip {
-                    flips += 1;
-                }
-                scope.insert(line);
-            }
-            let store = store_from(&nq);
-            let whole = super::history_counts(&store).expect("whole-store counts");
-            let scoped = super::statement_checks(&store, &scope).expect("scoped checks");
-            assert_eq!(scoped.integrity_bad > 0, whole.integrity_bad > 0, "integrity, round {round}:\n{nq}");
-            if whole.integrity_bad > 0 {
-                continue;
-            }
-            assert_eq!(scoped.dangling, whole.dangling, "dangling, round {round}:\n{nq}");
-            if whole.dangling > 0 {
-                continue;
-            }
-            assert_eq!(scoped.mismatched, flips, "mismatched, round {round}:\n{nq}");
-            if flips == 0 {
-                assert_eq!(whole.derived_live, n(&store, super::BASE_COUNT_Q), "whole-store parity, round {round}:\n{nq}");
-            }
-        }
-    }
-
-    /// An append's check reads only what it is given: damage elsewhere in
-    /// the history is the full rebuild's to find.
-    #[test]
-    fn scoped_check_reads_only_its_statements() {
-        let int = "^^<http://www.w3.org/2001/XMLSchema#integer>";
-        let nq = format!(
-            "<https://ex/c1> <{GL}git2/ordinalDerived> \"1\"{int} <{CG}> .\n\
-             <https://ex/e1> <{RDF}reifies> <<( <https://ex/a> <https://ex/p> \"1\" )>> <{LH}> .\n\
-             <https://ex/e1> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n\
-             <https://ex/a> <https://ex/p> \"1\" <{LH}> .\n\
-             <https://ex/e2> <{RDF}reifies> <<( <https://ex/b> <https://ex/p> \"2\" )>> <{LH}> .\n\
-             <https://ex/e2> <{GL}assertedIn> <https://ex/gone> <{LH}> .\n"
-        );
-        let store = store_from(&nq);
-        let a: std::collections::HashSet<String> =
-            [format!("<https://ex/a> <https://ex/p> \"1\" <{LH}> .")].into_iter().collect();
-        assert_eq!(super::statement_checks(&store, &a).unwrap(), super::StatementChecks::default());
-        let b: std::collections::HashSet<String> =
-            [format!("<https://ex/b> <https://ex/p> \"2\" <{LH}> .")].into_iter().collect();
-        let found = super::statement_checks(&store, &b).unwrap();
-        assert_eq!((found.dangling, found.mismatched), (1, 0));
-    }
-
-    #[test]
-    fn one_pass_counts_agree_with_sparql_on_random_histories() {
-        let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut next = |m: u64| -> u64 {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            seed % m
-        };
-        for round in 0..300 {
-            let dirty = round % 3 == 0;
-            let commits = 1 + next(6);
-            let mut nq = String::new();
-            // Most commits carry an ordinal; some carry only a summary (in the
-            // graph, no ordinal); a few are missing from the commits graph.
-            for c in 0..commits {
-                match next(10) {
-                    0 => {}
-                    1 => nq.push_str(&format!("<https://ex/c{c}> <{GL}git2/summary> \"s\" <{CG}> .\n")),
-                    _ => nq.push_str(&format!(
-                        "<https://ex/c{c}> <{GL}git2/ordinalDerived> \"{}\"^^<http://www.w3.org/2001/XMLSchema#integer> <{CG}> .\n",
-                        1 + next(5)
-                    )),
-                }
-            }
-            for e in 0..next(12) {
-                let stmt = next(4);
-                nq.push_str(&format!(
-                    "<https://ex/e{e}> <{RDF}reifies> <<( <https://ex/s{stmt}> <https://ex/p> \"v{stmt}\" )>> <{LH}> .\n"
-                ));
-                let dir = if next(2) == 0 { "assertedIn" } else { "retractedIn" };
-                nq.push_str(&format!("<https://ex/e{e}> <{GL}{dir}> <https://ex/c{}> <{LH}> .\n", next(commits + 1)));
-                if dirty && next(4) == 0 {
-                    let extra = match next(3) {
-                        0 => format!("<https://ex/e{e}> <{RDF}reifies> <<( <https://ex/x{e}> <https://ex/p> \"w\" )>> <{LH}> .\n"),
-                        1 => format!("<https://ex/e{e}> <{GL}assertedIn> <https://ex/c{}> <{LH}> .\n", next(commits + 1)),
-                        _ => format!("<https://ex/e{e}> <{GL}retractedIn> <https://ex/c{}> <{LH}> .\n", next(commits + 1)),
-                    };
-                    nq.push_str(&extra);
-                }
-            }
-            let store = store_from(&nq);
-            let pass = super::history_counts(&store).expect("one-pass counts failed");
-            assert_eq!(pass.integrity_bad, n(&store, &new_integrity()), "integrity, round {round}:\n{nq}");
-            if pass.integrity_bad == 0 {
-                assert_eq!(pass.dangling, n(&store, &new_dangling()), "dangling, round {round}:\n{nq}");
-                assert_eq!(pass.derived_live, n(&store, super::DERIVED_COUNT_Q), "derived, round {round}:\n{nq}");
-            }
-        }
-    }
-
-    #[test]
-    fn dangling_counts_only_commitless_commits() {
-        let nq = format!(
-            "<https://ex/e1> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n\
-             <https://ex/e2> <{GL}retractedIn> <https://ex/cX> <{LH}> .\n\
-             <https://ex/e3> <{GL}assertedIn> <https://ex/cX> <{LH}> .\n\
-             <https://ex/c1> <{GL}git2/ordinalDerived> \"1\" <{CG}> .\n"
-        );
-        let s = store_from(&nq);
-        // cX referenced twice but counted ONCE; c1 present in commits → 0.
-        agree(&s, &old_dangling(), &new_dangling(), 1, "dangling");
-    }
-
-    #[test]
-    fn dangling_zero_when_all_commits_known() {
-        let nq = format!(
-            "<https://ex/e1> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n\
-             <https://ex/c1> <{GL}git2/ordinalDerived> \"1\" <{CG}> .\n"
-        );
-        agree(&store_from(&nq), &old_dangling(), &new_dangling(), 0, "dangling-clean");
-    }
-
-    #[test]
-    fn base_count_excludes_event_triples_and_reifies() {
-        let nq = format!(
-            "<https://ex/doc> <https://ex/p> \"base fact\" <{LH}> .\n\
-             <https://ex/doc> <https://ex/q> \"another\" <{LH}> .\n\
-             <https://ex/e1> <{RDF}type> <{GL}SpoEvent> <{LH}> .\n\
-             <https://ex/e1> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n\
-             <https://ex/e1> <{RDF}reifies> <<( <https://ex/doc> <https://ex/p> \"base fact\" )>> <{LH}> .\n"
-        );
-        // Only the two base facts count: event's own triples excluded by
-        // subject, reifies excluded by predicate.
-        agree(&store_from(&nq), &old_base(), &new_base(), 2, "base_count");
-    }
-
-    #[test]
-    fn integrity_arms_agree_and_dedup_the_violator() {
-        let nq = format!(
-            // eBoth: both directions (arm 1) AND two asserts (arm 3) — ONE event.
-            "<https://ex/eBoth> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n\
-             <https://ex/eBoth> <{GL}assertedIn> <https://ex/c2> <{LH}> .\n\
-             <https://ex/eBoth> <{GL}retractedIn> <https://ex/c1> <{LH}> .\n\
-             # eTwoReify: two different statements (arm 2).\n\
-             <https://ex/eTwoReify> <{RDF}reifies> <<( <https://ex/s1> <https://ex/p> \"a\" )>> <{LH}> .\n\
-             <https://ex/eTwoReify> <{RDF}reifies> <<( <https://ex/s2> <https://ex/p> \"b\" )>> <{LH}> .\n\
-             # eClean: one statement, one direction.\n\
-             <https://ex/eClean> <{RDF}reifies> <<( <https://ex/s3> <https://ex/p> \"c\" )>> <{LH}> .\n\
-             <https://ex/eClean> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n"
-        );
-        // Two distinct violators; the double-violator counts once.
-        agree(&store_from(&nq), &old_integrity(), &new_integrity(), 2, "integrity");
-    }
-
-    #[test]
-    fn integrity_zero_on_clean_events() {
-        let nq = format!(
-            "<https://ex/e1> <{RDF}reifies> <<( <https://ex/s1> <https://ex/p> \"a\" )>> <{LH}> .\n\
-             <https://ex/e1> <{GL}assertedIn> <https://ex/c1> <{LH}> .\n\
-             <https://ex/e2> <{RDF}reifies> <<( <https://ex/s1> <https://ex/p> \"a\" )>> <{LH}> .\n\
-             <https://ex/e2> <{GL}retractedIn> <https://ex/c2> <{LH}> .\n"
-        );
-        agree(&store_from(&nq), &old_integrity(), &new_integrity(), 0, "integrity-clean");
-    }
-}
 
 /// A full rebuild writes the git2 layer and the now view in batches (#15).
 /// The batches must not change what is stored, and a load that stops early
@@ -2714,11 +1387,9 @@ mod coherence_query_tests {
 #[cfg(test)]
 mod batched_rebuild_tests {
     use super::*;
-    use crate::git2_nquads::NqSink;
 
     const CG: &str = "https://repolex.ai/git-lex/NamedGraph/commits";
     const FT: &str = "https://repolex.ai/git-lex/NamedGraph/filetree/abc";
-    const LH: &str = "https://repolex.ai/git-lex/LexHistoryGraph";
     const G2: &str = "https://repolex.ai/ontology/git-lex/git2/";
     const GL: &str = "https://repolex.ai/ontology/git-lex/";
     const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -2751,72 +1422,12 @@ mod batched_rebuild_tests {
         all
     }
 
-    fn marker_quads(store: &Store) -> usize {
-        quads(store).iter().filter(|q| q.contains(&format!("<{SYNC_MARKER_PREDICATE}> \""))).count()
-    }
-
-    #[test]
-    fn only_the_ordinal_predicate_is_the_marker() {
-        let layer = git2_layer();
-        let marker: Vec<&str> = layer.lines().filter(|l| is_sync_marker_line(l)).collect();
-        assert_eq!(marker.len(), 3, "one ordinal per commit, and the summary that only MENTIONS the predicate is not one");
-        assert!(marker.iter().all(|l| l.contains("/Commit/")));
-    }
-
-    #[test]
-    fn batches_store_what_one_load_stores() {
-        let layer = git2_layer();
-        let whole = Store::new().unwrap();
-        whole.load_from_reader(RdfFormat::NQuads, Cursor::new(layer.as_bytes())).unwrap();
-        for batch_quads in [1, 2, 5, 1000] {
-            let store = Store::new().unwrap();
-            let mut loader = MarkerLastLoader::new(&store, batch_quads);
-            // Hand the text over in pieces that ignore line ends, as any
-            // producer is free to.
-            for piece in layer.as_bytes().chunks(37) {
-                loader.push_str(std::str::from_utf8(piece).unwrap());
-            }
-            assert_eq!(loader.finish().unwrap(), layer.lines().count());
-            assert_eq!(quads(&store), quads(&whole), "batch of {batch_quads}");
-        }
-    }
-
-    /// Killed before `finish`: everything but the marker may be in the store,
-    /// and every "is this store synced?" reader must still say no.
-    #[test]
-    fn a_load_that_never_finished_reads_as_unsynced() {
-        let layer = git2_layer();
-        let store = Store::new().unwrap();
-        // A one graph that would pass the fast path's other two probes.
-        let one = format!(
-            "<https://repolex.ai/git-lex/File/x.md> <{RDF}type> <{GL}File> <{LH}> .\n"
-        );
-        store.load_from_reader(RdfFormat::NQuads, Cursor::new(one.as_bytes())).unwrap();
-        let mut loader = MarkerLastLoader::new(&store, 1);
-        loader.push_str(&layer);
-        drop(loader); // never finished
-
-        assert!(quads(&store).len() > 10, "the batches themselves were written");
-        assert_eq!(marker_quads(&store), 0);
-        let nowhere = std::path::Path::new("/nonexistent-git-lex-test-root");
-        assert!(!fast_path_hit(&store, nowhere, "ccc"), "HEAD has facts, but no ordinal: not synced");
-        assert_eq!(resume_point(&store, nowhere, "ccc"), None);
-
-        // Finished, the marker is there.
-        let mut loader = MarkerLastLoader::new(&store, 1);
-        loader.push_str(&layer);
-        loader.finish().unwrap();
-        assert_eq!(marker_quads(&store), 3);
-    }
-
     /// The statement says where the store is synced to, ahead of any commit
     /// ordinal, and rewriting the graph descriptions keeps it.
     #[test]
     fn the_synced_to_statement_is_the_marker() {
         let store = Store::new().unwrap();
-        let mut loader = MarkerLastLoader::new(&store, 1000);
-        loader.push_str(&git2_layer());
-        loader.finish().unwrap();
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(git2_layer().as_bytes())).unwrap();
         assert_eq!(synced_to_statement(&store), None);
         assert_eq!(synced_marker(&store).as_deref(), Some("ccc"), "an older store is read by its ordinals");
 
@@ -2851,19 +1462,6 @@ mod batched_rebuild_tests {
         assert_eq!(synced_marker(&store), None);
         write_synced_to(&store, "ccc").unwrap();
         assert_eq!(synced_marker(&store).as_deref(), Some("ccc"));
-    }
-
-    #[test]
-    fn a_statement_for_another_commit_is_not_the_fast_path() {
-        let store = Store::new().unwrap();
-        let one = format!("<https://repolex.ai/git-lex/File/x.md> <{RDF}type> <{GL}File> <{LH}> .\n");
-        store.load_from_reader(RdfFormat::NQuads, Cursor::new(one.as_bytes())).unwrap();
-        let mut loader = MarkerLastLoader::new(&store, 1000);
-        loader.push_str(&git2_layer());
-        loader.finish().unwrap();
-        write_synced_to(&store, "bbb").unwrap();
-        let nowhere = std::path::Path::new("/nonexistent-git-lex-test-root");
-        assert!(!fast_path_hit(&store, nowhere, "ccc"));
     }
 
     /// A scratch repo root with the folder the now view's copy lives in.
@@ -3022,6 +1620,13 @@ mod diffed_git_load_tests {
         store.iter().map(|q| q.unwrap().to_string()).collect()
     }
 
+    /// Empty the git layer's graphs and leave every other graph alone.
+    fn clear_git_graphs(store: &Store) {
+        for graph in diffed_git_graph_iris() {
+            let _ = store.remove_named_graph(&oxigraph::model::NamedNode::new_unchecked(graph));
+        }
+    }
+
     fn store_with(nq: &str) -> Store {
         let store = Store::new().unwrap();
         store.load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes())).unwrap();
@@ -3031,7 +1636,7 @@ mod diffed_git_load_tests {
     #[test]
     fn diffed_load_equals_clear_and_reload() {
         let (c, r, repo) = (g("commits"), g("refs"), g("repo"));
-        let (ft_old, ft_new) = (g("filetree/aaa"), g("filetree/bbb"));
+        let (ft_old, ft_new) = (g("filetree"), g("filetree"));
         let lh = spo_events::lexhistory_graph_iri();
         let int = "^^<http://www.w3.org/2001/XMLSchema#integer>";
         // Before: two commits, a file link from the old HEAD, one branch, and
@@ -3058,18 +1663,16 @@ mod diffed_git_load_tests {
         );
 
         let reloaded = store_with(&before);
-        clear_derived_graphs(&reloaded, false);
+        clear_git_graphs(&reloaded);
         reloaded.load_from_reader(RdfFormat::NQuads, Cursor::new(after.as_bytes())).unwrap();
 
         // Both ways of finding the difference: reading the store back, and
         // comparing against the text loaded last time.
         for previous in [None, Some(before.as_str())] {
             let diffed = store_with(&before);
-            clear_derived_graphs(&diffed, true);
             load_git2_diffed(&diffed, &after, previous).unwrap();
             assert_eq!(all_quads(&diffed), all_quads(&reloaded), "previous text: {}", previous.is_some());
-            // And the old file tree is gone, not just emptied of the new quads.
-            assert!(!all_quads(&diffed).iter().any(|q| q.contains("filetree/aaa")));
+            assert!(!all_quads(&diffed).iter().any(|q| q.contains("/aaa/x.md")));
         }
     }
 
@@ -3080,7 +1683,6 @@ mod diffed_git_load_tests {
         let nq = format!("<https://ex/c1> <https://ex/ord> \"1\" <{c}> .\n");
         for previous in [None, Some(nq.as_str())] {
             let diffed = store_with(&nq);
-            clear_derived_graphs(&diffed, true);
             load_git2_diffed(&diffed, &nq, previous).unwrap();
             assert_eq!(all_quads(&diffed), all_quads(&store_with(&nq)));
         }
@@ -3093,7 +1695,6 @@ mod diffed_git_load_tests {
     #[test]
     fn file_tree_updates_by_path() {
         let (c, ft) = (g("commits"), g("filetree"));
-        let legacy = g("filetree/aaa");
         let e = |p: &str| format!("<https://repolex.ai/git-lex/git2/IndexEntry/{p}>");
         let tree = |head: &str, y_blob: &str| {
             let mut nq = String::new();
@@ -3104,24 +1705,19 @@ mod diffed_git_load_tests {
             }
             nq
         };
-        let before = format!(
-            "{}<https://ex/old/x.md> <https://ex/path> \"x.md\" <{legacy}> .\n",
-            tree("c1", "b2")
-        );
+        let before = tree("c1", "b2");
         let after = tree("c2", "b2-edited");
 
         let reloaded = store_with(&before);
-        clear_derived_graphs(&reloaded, false);
+        clear_git_graphs(&reloaded);
         reloaded.load_from_reader(RdfFormat::NQuads, Cursor::new(after.as_bytes())).unwrap();
 
         for previous in [None, Some(before.as_str())] {
             let diffed = store_with(&before);
-            clear_derived_graphs(&diffed, true);
             // Only y.md's id changed, so of the file tree's six quads, one
             // goes and one comes; the three commit links move to the new HEAD.
             load_git2_diffed(&diffed, &after, previous).unwrap();
             assert_eq!(all_quads(&diffed), all_quads(&reloaded));
-            assert!(!all_quads(&diffed).iter().any(|q| q.contains("filetree/aaa")));
             assert!(all_quads(&diffed).iter().any(|q| q.contains("b2-edited")));
             assert!(!all_quads(&diffed).iter().any(|q| q.contains("\"b2\"")));
         }
