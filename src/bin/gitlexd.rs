@@ -224,7 +224,7 @@ fn status() -> i32 {
                                 None => "no store yet".to_string(),
                             }
                         };
-                        let named = match (s["squad"].as_str(), s["username"].as_str()) {
+                        let named = match (s["org"].as_str().or(s["squad"].as_str()), s["store"].as_str().or(s["username"].as_str())) {
                             (Some(q), Some(u)) => format!("{q}/{u}"),
                             _ => "(no squad and username)".to_string(),
                         };
