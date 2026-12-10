@@ -116,6 +116,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
                 return Err(Failure::new(format!("ERROR: could not clear the store for a rebuild: {e}")));
             }
         }
+        forget_synced_to(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     }
 
     // A store built under another root (before this repo had a squad and a
@@ -127,6 +128,10 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     if fast_path_hit(&store, &root, &head_sha) {
         // An older build left only one graph described.
         describe_graphs(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+        // A store last written by a build without the synced-to statement.
+        if synced_to_statement(&store).is_none() {
+            write_synced_to(&store, &head_sha).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+        }
         let elapsed = start.elapsed();
         println!(
             "Already synced at {} ({:.1}ms).",
@@ -150,6 +155,11 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     // No resume point = the one graph is rebuilt from the first commit.
     let full_rebuild = onegraph_resume.is_none();
     clock.mark("resume point");
+    if full_rebuild {
+        // Killed part-way, the rebuild must not leave a store that says it
+        // is synced.
+        forget_synced_to(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+    }
 
     // An append keeps the git layer's graphs: the git layer step after the
     // walk updates them to exactly what a fresh load would hold (#45).
@@ -262,6 +272,7 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     write_document_dates(&store, &root, if whole_history { None } else { dates_from.as_deref() }, &head_sha)?;
     clock.mark("document dates");
 
+    write_synced_to(&store, &head_sha).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     store
         .flush()
         .map_err(|e| Failure::new(format!("ERROR: failed to write the store to disk: {e}")))?;
@@ -340,12 +351,18 @@ fn fast_path_hit(store: &Store, root: &std::path::Path, head_sha: &str) -> bool 
         "ASK {{ GRAPH <{}> {{ <{}> <{}> ?o }} }}",
         graph_uri("commits"), crate::git2_nquads::git2_uri(&format!("Commit/{head_sha}")), SYNC_MARKER_PREDICATE
     );
-    let already_synced = oxigraph::sparql::SparqlEvaluator::new()
-        .parse_query(&probe)
-        .ok()
-        .and_then(|q| q.on_store(store).execute().ok())
-        .map(|r| matches!(r, oxigraph::sparql::QueryResults::Boolean(true)))
-        .unwrap_or(false);
+    // The synced-to statement decides when the store has one. A store last
+    // written by a build without it is judged by HEAD's ordinal, and the
+    // caller writes the statement once the fast path is taken.
+    let already_synced = match synced_to_statement(store) {
+        Some(sha) => sha == head_sha,
+        None => oxigraph::sparql::SparqlEvaluator::new()
+            .parse_query(&probe)
+            .ok()
+            .and_then(|q| q.on_store(store).execute().ok())
+            .map(|r| matches!(r, oxigraph::sparql::QueryResults::Boolean(true)))
+            .unwrap_or(false),
+    };
 
     // The fast path also requires the one graph to EXIST — an
     // already-synced store from before the one-graph era (or one whose
@@ -482,6 +499,11 @@ fn rewound_event_commits(store: &Store, root: &std::path::Path, head_sha: &str) 
 /// graph, by ordinal. The ordinals are the sync marker (a batched rebuild
 /// writes them last), so a store with none has never completed a sync.
 pub fn synced_marker(store: &Store) -> Option<String> {
+    if let Some(sha) = synced_to_statement(store) {
+        return Some(sha);
+    }
+    // A store last written by a build without the synced-to statement: the
+    // newest commit ordinal says where it got to.
     // Whatever graph holds it: gitlexd calls this for every soul it serves,
     // and a graph's name now depends on whose store it is. Naming the
     // commits graph of the process's own repo found nothing in any other
@@ -507,6 +529,50 @@ pub fn synced_marker(store: &Store) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// The commit a finished sync left the store at: one statement in the
+/// unnamed graph, beside the graph descriptions, written last. Every reader
+/// that asks how far the store is synced reads it ([`synced_marker`]), so
+/// the answer does not depend on which other graphs the store keeps.
+pub const SYNCED_TO_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/syncedTo";
+
+fn synced_to_statement(store: &Store) -> Option<String> {
+    use oxigraph::model::{GraphNameRef, NamedNodeRef, Term};
+    store
+        .quads_for_pattern(None, Some(NamedNodeRef::new_unchecked(SYNCED_TO_PREDICATE)), None, Some(GraphNameRef::DefaultGraph))
+        .flatten()
+        .find_map(|q| match q.object {
+            Term::Literal(l) => Some(l.value().to_string()),
+            _ => None,
+        })
+}
+
+/// Take the synced-to statement out, so a store that is about to be rebuilt
+/// reads as unsynced until the rebuild finishes.
+fn forget_synced_to(store: &Store) -> Result<(), String> {
+    use oxigraph::model::{GraphNameRef, NamedNodeRef};
+    let old: Vec<_> = store
+        .quads_for_pattern(None, Some(NamedNodeRef::new_unchecked(SYNCED_TO_PREDICATE)), None, Some(GraphNameRef::DefaultGraph))
+        .flatten()
+        .collect();
+    for q in &old {
+        store.remove(q).map_err(|e| format!("cannot remove the synced-to statement: {e}"))?;
+    }
+    Ok(())
+}
+
+/// Say that the store is synced to `head_sha`. The last write of a sync.
+fn write_synced_to(store: &Store, head_sha: &str) -> Result<(), String> {
+    use oxigraph::model::{GraphName, Literal, NamedNode, Quad};
+    forget_synced_to(store)?;
+    let quad = Quad::new(
+        NamedNode::new_unchecked(crate::git::store_root()),
+        NamedNode::new_unchecked(SYNCED_TO_PREDICATE),
+        Literal::new_simple_literal(head_sha),
+        GraphName::DefaultGraph,
+    );
+    store.insert(&quad).map(|_| ()).map_err(|e| format!("cannot write the synced-to statement: {e}"))
 }
 
 fn resume_point(store: &Store, root: &std::path::Path, head_sha: &str) -> Option<String> {
@@ -1737,10 +1803,16 @@ fn describe_graphs(store: &Store) -> Result<(), String> {
             nq.push_str(&format!("<{g}> <{GL}visibility> \"{visibility}\" .\n"));
         }
     }
+    // The unnamed graph also holds the synced-to statement, which this
+    // rewrite must not lose.
+    let synced_to = synced_to_statement(store);
     store.clear_graph(GraphNameRef::DefaultGraph).map_err(|e| format!("cannot clear the graph descriptions: {e}"))?;
     store
         .load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes()))
         .map_err(|e| format!("the graph descriptions failed to load: {e}"))?;
+    if let Some(sha) = synced_to {
+        write_synced_to(store, &sha)?;
+    }
     Ok(())
 }
 
@@ -2690,6 +2762,44 @@ mod batched_rebuild_tests {
         loader.push_str(&layer);
         loader.finish().unwrap();
         assert_eq!(marker_quads(&store), 3);
+    }
+
+    /// The statement says where the store is synced to, ahead of any commit
+    /// ordinal, and rewriting the graph descriptions keeps it.
+    #[test]
+    fn the_synced_to_statement_is_the_marker() {
+        let store = Store::new().unwrap();
+        let mut loader = MarkerLastLoader::new(&store, 1000);
+        loader.push_str(&git2_layer());
+        loader.finish().unwrap();
+        assert_eq!(synced_to_statement(&store), None);
+        assert_eq!(synced_marker(&store).as_deref(), Some("ccc"), "an older store is read by its ordinals");
+
+        write_synced_to(&store, "bbb").unwrap();
+        assert_eq!(synced_marker(&store).as_deref(), Some("bbb"));
+        write_synced_to(&store, "ccc").unwrap();
+        assert_eq!(synced_marker(&store).as_deref(), Some("ccc"), "one statement, replaced");
+
+        describe_graphs(&store).unwrap();
+        assert_eq!(synced_to_statement(&store).as_deref(), Some("ccc"));
+
+        forget_synced_to(&store).unwrap();
+        assert_eq!(synced_to_statement(&store), None);
+    }
+
+    /// A store whose statement names another commit is not synced to HEAD,
+    /// whatever ordinals it holds.
+    #[test]
+    fn a_statement_for_another_commit_is_not_the_fast_path() {
+        let store = Store::new().unwrap();
+        let one = format!("<https://repolex.ai/git-lex/File/x.md> <{RDF}type> <{GL}File> <{LH}> .\n");
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(one.as_bytes())).unwrap();
+        let mut loader = MarkerLastLoader::new(&store, 1000);
+        loader.push_str(&git2_layer());
+        loader.finish().unwrap();
+        write_synced_to(&store, "bbb").unwrap();
+        let nowhere = std::path::Path::new("/nonexistent-git-lex-test-root");
+        assert!(!fast_path_hit(&store, nowhere, "ccc"));
     }
 
     /// Base facts, events about them, and an event whose statement has left
