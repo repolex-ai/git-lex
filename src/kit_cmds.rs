@@ -86,7 +86,12 @@ fn replace_dir(new: &std::path::Path, old: &std::path::Path) -> Outcome<bool> {
 /// folders are created only for `new_kit`, the kit being added.
 fn regenerate_installed_kits(root: &std::path::Path, new_kit: Option<&str>) -> Outcome {
     for spec in git_lex::installed_kit_specs(root) {
-        regenerate_kit_artifacts(&spec, root, new_kit == Some(spec.as_str()))?;
+        // Compared as kits, not as text: a listed kit may carry a ref.
+        let is_new = new_kit.is_some_and(|n| {
+            let ((no, nr, _), (o, r, _)) = (resolve_kit_spec(n), resolve_kit_spec(&spec));
+            no == o && nr == r
+        });
+        regenerate_kit_artifacts(&spec, root, is_new)?;
     }
     Ok(())
 }
@@ -964,7 +969,7 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
     }
 
     // The ref given, else the kit's newest release, else its main branch.
-    let install = git_lex::kit::install_spec(&kit_spec, None);
+    let install = git_lex::kit::install_spec(&kit_spec, None)?;
     match git_lex::split_kit_ref(&install).1 {
         Some(at) => println!("Fetching '{}' at {} from GitHub...", canonical_spec, at),
         None => println!("Fetching '{}' from GitHub (no release yet, following its main branch)...", canonical_spec),

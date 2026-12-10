@@ -162,10 +162,10 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
         kit_spec.clone()
     } else {
         let listed = git_lex::RepoYml::load(&root).domain_kit();
-        let install = git_lex::kit::install_spec(kit_name, listed.as_deref());
+        let install = git_lex::kit::install_spec(kit_name, listed.as_deref())?;
         match git_lex::split_kit_ref(&install).1 {
             Some(at) => println!("Kit {kit_spec}: installing {at}."),
-            None => println!("Kit {kit_spec}: no release yet, following its main branch."),
+            None => println!("Kit {kit_spec}: following its main branch."),
         }
         install
     };

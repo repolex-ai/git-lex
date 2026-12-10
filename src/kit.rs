@@ -184,11 +184,19 @@ pub fn append_optional_kit(path: &std::path::Path, spec: &str) -> std::io::Resul
     append_repo_yml_list_item(path, "optional_kits", spec)
 }
 
-/// Remove a kit spec from `optional_kits:` in repo.yml. If the list becomes
-/// empty, also removes the `optional_kits:` key. Idempotent: removing a
-/// kit that isn't there is a no-op success.
+/// Remove a kit from `optional_kits:` in repo.yml, whatever ref its entry
+/// carries and whether it is written short or as `org/repo`. If the list
+/// becomes empty, also removes the `optional_kits:` key. Idempotent:
+/// removing a kit that isn't there is a no-op success.
 pub fn remove_optional_kit(path: &std::path::Path, spec: &str) -> std::io::Result<()> {
-    remove_repo_yml_list_item(path, "optional_kits", spec)
+    let (org, repo, _) = resolve_kit_spec(spec);
+    for listed in read_repo_yml_optional_kits(path) {
+        let (o, r, _) = resolve_kit_spec(&listed);
+        if o == org && r == repo {
+            remove_repo_yml_list_item(path, "optional_kits", &listed)?;
+        }
+    }
+    Ok(())
 }
 
 /// Set the ref a kit is held at, in repo.yml: its `kit:` line or its entry
@@ -573,6 +581,7 @@ pub fn remote_kit_sha(kit_spec: &str) -> Option<String> {
     let (peeled, tag, head) = (format!("refs/tags/{at}^{{}}"), format!("refs/tags/{at}"), format!("refs/heads/{at}"));
     let out = Command::new("git")
         .args(["ls-remote", &url, &peeled, &tag, &head])
+        .env("GIT_TERMINAL_PROMPT", "0")
         .output()
         .ok()?;
     if !out.status.success() {
@@ -599,18 +608,27 @@ fn pick_newest_release(ls_remote: &str) -> Option<String> {
         .map(|(_, tag)| tag.to_string())
 }
 
-/// The newest release tag of a kit's repository, or `None` when it has no
-/// release or cannot be asked.
-pub fn newest_release_tag(kit_spec: &str) -> Option<String> {
+/// The newest release tag of a kit's repository: `Ok(None)` when it has no
+/// release, and an error when the repository could not be asked. The two
+/// are kept apart because a kit that has releases must not be installed
+/// from `main` only because the question failed.
+pub fn newest_release_tag(kit_spec: &str) -> crate::Outcome<Option<String>> {
     let (org, repo, _) = resolve_kit_spec(kit_spec);
+    let url = format!("https://github.com/{org}/{repo}");
     let out = Command::new("git")
-        .args(["ls-remote", "--tags", &format!("https://github.com/{org}/{repo}")])
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+        .args(["ls-remote", "--tags", &url])
+        // A repository that does not exist answers with a request to sign
+        // in. Fail instead of asking at the keyboard.
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output();
+    match out {
+        Ok(out) if out.status.success() => Ok(pick_newest_release(&String::from_utf8_lossy(&out.stdout))),
+        _ => Err(crate::Failure::new([
+            format!("Could not ask {url} for its releases."),
+            String::from("Check the kit's name and that GitHub can be reached."),
+            format!("To install without asking, name a ref: {org}/{repo}@main"),
+        ].join("\n"))),
     }
-    pick_newest_release(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// What a newly installed kit is written as in repo.yml, and so what is
@@ -618,25 +636,25 @@ pub fn newest_release_tag(kit_spec: &str) -> Option<String> {
 /// entry repo.yml already has for this kit (`listed`), so a second init
 /// does not move a kit; without that, the kit's newest release; and for a
 /// kit with no release, plain `org/repo`, which follows its `main` branch.
-pub fn install_spec(given: &str, listed: Option<&str>) -> String {
+pub fn install_spec(given: &str, listed: Option<&str>) -> crate::Outcome<String> {
     let (org, repo, _) = resolve_kit_spec(given);
     let kit = format!("{org}/{repo}");
     if let Some(at) = crate::split_kit_ref(given).1 {
-        return format!("{kit}@{at}");
+        return Ok(format!("{kit}@{at}"));
     }
     if let Some(listed) = listed {
         let (o, r, _) = resolve_kit_spec(listed);
         if o == org && r == repo {
-            return match crate::split_kit_ref(listed).1 {
+            return Ok(match crate::split_kit_ref(listed).1 {
                 Some(at) => format!("{kit}@{at}"),
                 None => kit,
-            };
+            });
         }
     }
-    match newest_release_tag(&kit) {
+    Ok(match newest_release_tag(&kit)? {
         Some(tag) => format!("{kit}@{tag}"),
         None => kit,
-    }
+    })
 }
 
 /// From `git ls-remote` lines, the commit `at` names: the commit an
@@ -1904,6 +1922,18 @@ mod tests {
     }
 
     #[test]
+    fn remove_optional_kit_finds_an_entry_that_carries_a_ref() {
+        let dir = std::env::temp_dir().join(format!("git-lex-remove-kit-ref-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("repo.yml");
+        fs::write(&path, "name: x\noptional_kits:\n  - repolex-ai/git-lex-kit-copia@v0.2.0\n  - acme/their-kit\n").unwrap();
+        remove_optional_kit(&path, "copia").unwrap();
+        assert_eq!(read_repo_yml_optional_kits(&path), vec!["acme/their-kit".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn newest_release_is_the_highest_version_tag() {
         let ls = "a1\trefs/tags/v0.9.0\na2\trefs/tags/v0.10.0\na3\trefs/tags/v0.10.0^{}\na4\trefs/tags/v1.0.0-rc1\na5\trefs/tags/nightly\na6\trefs/tags/0.2.5\n";
         assert_eq!(pick_newest_release(ls).as_deref(), Some("v0.10.0"));
@@ -1914,10 +1944,10 @@ mod tests {
     #[test]
     fn install_spec_keeps_a_given_ref_and_a_listed_entry() {
         // Neither case asks the network.
-        assert_eq!(install_spec("copia@v0.2.0", None), "repolex-ai/git-lex-kit-copia@v0.2.0");
-        assert_eq!(install_spec("copia@main", Some("repolex-ai/git-lex-kit-copia@v0.1.0")), "repolex-ai/git-lex-kit-copia@main");
-        assert_eq!(install_spec("copia", Some("repolex-ai/git-lex-kit-copia@v0.1.0")), "repolex-ai/git-lex-kit-copia@v0.1.0");
-        assert_eq!(install_spec("copia", Some("copia")), "repolex-ai/git-lex-kit-copia");
+        assert_eq!(install_spec("copia@v0.2.0", None).ok().unwrap(), "repolex-ai/git-lex-kit-copia@v0.2.0");
+        assert_eq!(install_spec("copia@main", Some("repolex-ai/git-lex-kit-copia@v0.1.0")).ok().unwrap(), "repolex-ai/git-lex-kit-copia@main");
+        assert_eq!(install_spec("copia", Some("repolex-ai/git-lex-kit-copia@v0.1.0")).ok().unwrap(), "repolex-ai/git-lex-kit-copia@v0.1.0");
+        assert_eq!(install_spec("copia", Some("copia")).ok().unwrap(), "repolex-ai/git-lex-kit-copia");
     }
 
     #[test]
