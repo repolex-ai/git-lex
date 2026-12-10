@@ -223,7 +223,7 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
     // sees them; the probe stages nothing and skips that pass.
     if dry_run {
         cmd_extract()?;
-        if !cmd_validate()? {
+        if !cmd_validate(true)? {
             return Err(Failure::new(format!("DRY RUN: a real `git lex save` would FAIL validation in {}.", root.display())));
         }
         println!(
@@ -411,8 +411,69 @@ pub(crate) fn cmd_save(message: &str, dry_run: bool, mechanical: bool) -> Outcom
 }
 
 
+/// Which documents passed validation last time, and under what rules.
+///
+/// A document is judged from its own text and the installed kits, and from
+/// nothing else, so one that passed and has not changed since passes again
+/// under the same kits. Kept at `.lex/_ignore/validated.json`; losing it
+/// costs one full run.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Validated {
+    /// The kits' ontologies and shapes, and this build, as one hash.
+    rules: String,
+    /// Path from the repo root to the file's size and modification time
+    /// when it passed.
+    clean: std::collections::HashMap<String, (u64, u128)>,
+}
+
+fn validated_path(root: &std::path::Path) -> std::path::PathBuf {
+    git_lex::layout::ignore_dir(root).join("validated.json")
+}
+
+/// A file's size and modification time, the way git itself tells whether a
+/// file has changed.
+fn file_stamp(path: &std::path::Path) -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((meta.len(), modified))
+}
+
+/// One hash over everything but a document's own text that decides whether
+/// it passes: every installed kit's ontology files and shapes, and the
+/// version of this program.
+fn validation_rules(root: &std::path::Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    let mut dirs = vec![git_lex::layout::lex_dir(root).join("ontology"), git_lex::layout::lex_dir(root).join("kit")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "ttl" || e == "yml") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    for path in files {
+        path.hash(&mut h);
+        std::fs::read(&path).unwrap_or_default().hash(&mut h);
+    }
+    for kit in git_lex::installed_kit_specs(root) {
+        kit.hash(&mut h);
+        ontology::read_kit_shapes(&kit).hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
 /// Returns true if all files pass, false if any violations found.
-pub(crate) fn cmd_validate() -> Outcome<bool> {
+///
+/// With `all` false, a document that passed before and has not changed
+/// since is not judged again, as long as the kits are the same.
+pub(crate) fn cmd_validate(all: bool) -> Outcome<bool> {
     let start = Instant::now();
 
     let root = require_git_root()?;
@@ -443,13 +504,34 @@ pub(crate) fn cmd_validate() -> Outcome<bool> {
     // One walker for the whole codebase; `.txt` files ride along for the
     // slug index (sync's resolver indexes them as link targets, so validate
     // must too). Only .md files are validated (filter in validate_document).
-    let files = git_lex::nquad::walk_repo_docs(&root);
+    let walked = git_lex::nquad::walk_repo_docs(&root);
+
+    let rules = validation_rules(&root);
+    let before: Validated = if all {
+        Validated::default()
+    } else {
+        std::fs::read_to_string(validated_path(&root))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|v: &Validated| v.rules == rules)
+            .unwrap_or_default()
+    };
+    let rel = |p: &std::path::Path| p.strip_prefix(&root).unwrap_or(p).to_string_lossy().to_string();
+    // Stamps are read before a document is judged: one edited while this
+    // runs is judged again next time.
+    let stamps: std::collections::HashMap<String, (u64, u128)> =
+        walked.iter().filter_map(|p| Some((rel(p), file_stamp(p)?))).collect();
+    let (unchanged, files): (Vec<_>, Vec<_>) = walked.iter().cloned().partition(|p| {
+        let r = rel(p);
+        before.clean.get(&r).is_some_and(|was| stamps.get(&r) == Some(was))
+    });
 
     let Some(compiled_shapes) = compile_shapes(&kit, &shapes_ttl) else {
         return Ok(false);
     };
 
-    let mut tally = ValidationTally::default();
+    let is_document = |p: &std::path::PathBuf| p.extension().is_some_and(|e| e == "md") && !git_lex::nquad::is_template(p);
+    let mut tally = ValidationTally { unchanged: unchanged.iter().filter(|p| is_document(p)).count(), ..Default::default() };
     for filepath in &files {
         validate_document(filepath, &root, &kit, &compiled_shapes, &mut tally);
     }
@@ -472,6 +554,22 @@ pub(crate) fn cmd_validate() -> Outcome<bool> {
         for filepath in &files {
             validate_document(filepath, &root, &other, &other_shapes, &mut tally);
         }
+    }
+    // What passed just now, and what had passed before and was left alone.
+    // A document that failed is judged again every time until it passes.
+    let failed: std::collections::HashSet<&str> = tally.failed.iter().map(String::as_str).collect();
+    let abs_failed = |p: &std::path::Path| failed.contains(p.to_string_lossy().as_ref()) || failed.contains(rel(p).as_str());
+    let clean = walked
+        .iter()
+        .filter(|p| !abs_failed(p))
+        .filter_map(|p| {
+            let r = rel(p);
+            let stamp = *stamps.get(&r)?;
+            Some((r, stamp))
+        })
+        .collect();
+    if let Ok(text) = serde_json::to_string(&Validated { rules, clean }) {
+        let _ = std::fs::write(validated_path(&root), text);
     }
     Ok(report_validation(&tally, start))
 }
@@ -549,6 +647,8 @@ fn compile_shapes(kit: &str, shapes_ttl: &str) -> Option<ShaclSchemaIR> {
 /// What validation counted over the run.
 #[derive(Default)]
 struct ValidationTally {
+    /// Documents not judged, because they passed before and are unchanged.
+    unchanged: usize,
     files: usize,
     violations: usize,
     failed: Vec<String>,
@@ -714,8 +814,13 @@ fn path_name(path: &rudof_rdf::rdf_core::SHACLPath) -> Option<String> {
 fn report_validation(tally: &ValidationTally, start: Instant) -> bool {
     let elapsed = start.elapsed();
     if tally.violations == 0 {
-        eprintln!("Validated {} files in {:.1}ms — all pass ✓",
-            tally.files, elapsed.as_secs_f64() * 1000.0);
+        if tally.unchanged > 0 {
+            eprintln!("Validated {} changed file(s) in {:.1}ms — all pass ✓ ({} unchanged since they last passed)",
+                tally.files, elapsed.as_secs_f64() * 1000.0, tally.unchanged);
+        } else {
+            eprintln!("Validated {} files in {:.1}ms — all pass ✓",
+                tally.files, elapsed.as_secs_f64() * 1000.0);
+        }
         true
     } else {
         eprintln!("Validated {} files in {:.1}ms — {} violation(s) in {} file(s)",
@@ -833,7 +938,7 @@ pub(crate) fn hook_pre_commit() -> Outcome {
     }
 
     // Phase 2: SHACL validation
-    if !cmd_validate()? {
+    if !cmd_validate(false)? {
         return Err(Failure::new(""));
     }
     Ok(())
@@ -1320,7 +1425,7 @@ mod validate_piece_tests {
     fn any_violation_fails_the_run() {
         let start = Instant::now();
         assert!(report_validation(&ValidationTally { files: 3, ..Default::default() }, start));
-        let failed = ValidationTally { files: 3, violations: 1, failed: vec!["a.md".into()] };
+        let failed = ValidationTally { files: 3, violations: 1, failed: vec!["a.md".into()], unchanged: 5 };
         assert!(!report_validation(&failed, start));
     }
 }
