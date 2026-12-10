@@ -1802,7 +1802,7 @@ mod golden_receipts {
         let repo = PathBuf::from(std::env::var("GLX_GOLDEN_REPO").expect("GLX_GOLDEN_REPO"));
         let out = PathBuf::from(std::env::var("GLX_GOLDEN_OUT").expect("GLX_GOLDEN_OUT"));
         fs::create_dir_all(&out).unwrap();
-        std::env::set_current_dir(&repo).unwrap();
+        git_lex::enter_dir(&repo).unwrap();
         (repo, out)
     }
 

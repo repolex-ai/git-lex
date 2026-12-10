@@ -23,6 +23,17 @@
 //!   - the blob hash git's INDEX holds for it (the emitted `git/blobHash`
 //!     quad reads the index, so an index move — add, commit — must miss).
 //!
+//! **An unchanged file is not read.** Hashing a file's bytes means opening
+//! and reading it, and on a large repository reading every document was
+//! most of what a one-document save spent. Each entry also keeps the file's
+//! size, modification time and entry-change time from when its bytes were
+//! last hashed. A file for which all three are still those is taken to
+//! hold the same bytes,
+//! which is the trust git itself places in its index. The stamp is kept
+//! only for a file that had been left alone for two seconds when it was
+//! read, and it is not used on a run where a document was added or removed,
+//! because that run must read each document's text to look for the name.
+//!
 //! **The total gates (spec §4.3), enforced as one context hash:**
 //!   - the installed ontology (every byte under `.lex/ontology/`) — a kit
 //!     change can alter every document's output without touching any
@@ -85,6 +96,53 @@ pub struct CacheEntry {
     /// `git lex query` extracts without writing them (#39): its entry must
     /// not let a later save take "cached" for "sidecar already right".
     pub sidecars: bool,
+    /// The file's size and modification time when its bytes were last read
+    /// and found to have `bytes_hash`: see [`settled_stamp`]. None when the
+    /// file had only just been written, and for an entry from an older
+    /// cache.
+    pub stamp: Option<FileStamp>,
+}
+
+/// A file's size in bytes, and in nanoseconds its modification time and
+/// the time its entry in the file system last changed. The second time
+/// moves on a change of permissions, and cannot be set back by a tool that
+/// restores a file's modification time, so a copy that keeps the old time
+/// or a file made unreadable is still seen as changed. It is 0 where the
+/// system does not give it.
+pub type FileStamp = (u64, u128, u128);
+
+/// How long a file must have been left alone before its stamp is kept.
+const SETTLED_FOR_NANOS: u128 = 2_000_000_000;
+
+/// The file's stamp now. Take it BEFORE reading the file: a write that
+/// lands in between then leaves a stamp older than the bytes, which the
+/// next run sees as a change, never the other way round.
+pub fn stamp_of(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some((meta.len(), modified, entry_changed(&meta)))
+}
+
+#[cfg(unix)]
+fn entry_changed(meta: &fs::Metadata) -> u128 {
+    use std::os::unix::fs::MetadataExt;
+    (meta.ctime().max(0) as u128) * 1_000_000_000 + meta.ctime_nsec().max(0) as u128
+}
+
+#[cfg(not(unix))]
+fn entry_changed(_meta: &fs::Metadata) -> u128 {
+    0
+}
+
+/// `stamp`, if the file was last written long enough ago that a later write
+/// is sure to move its modification time. A file written a moment ago can
+/// be written again within the clock's step and keep the same time and
+/// size; its stamp is not kept, and the next run reads it in full. This is
+/// the rule git's own index follows for the same reason.
+pub fn settled_stamp(stamp: Option<FileStamp>) -> Option<FileStamp> {
+    let (size, modified, changed) = stamp?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    (now.checked_sub(modified.max(changed))? >= SETTLED_FOR_NANOS).then_some((size, modified, changed))
 }
 
 pub struct WalkCache {
@@ -247,9 +305,17 @@ impl WalkCache {
         let mut entries = HashMap::new();
         for line in lines {
             let mut cols = line.split('\t');
-            let (Some(rel), Some(bh), Some(ih), Some(links), Some(quads), Some(sidecars)) =
-                (cols.next(), cols.next(), cols.next(), cols.next(), cols.next(), cols.next())
-            else {
+            let (Some(rel), Some(bh), Some(ih), Some(links), Some(quads), Some(sidecars), Some(size), Some(modified), Some(changed)) = (
+                cols.next(),
+                cols.next(),
+                cols.next(),
+                cols.next(),
+                cols.next(),
+                cols.next(),
+                cols.next(),
+                cols.next(),
+                cols.next(),
+            ) else {
                 return None; // torn (or older-format) manifest — distrust the whole thing
             };
             let links: usize = links.parse().ok()?;
@@ -259,6 +325,11 @@ impl WalkCache {
                 "0" => false,
                 _ => return None,
             };
+            // "-" in a column: no stamp was kept for this file.
+            let stamp = match (size.parse::<u64>(), modified.parse::<u128>(), changed.parse::<u128>()) {
+                (Ok(size), Ok(modified), Ok(changed)) => Some((size, modified, changed)),
+                _ => None,
+            };
             entries.insert(
                 rel.to_string(),
                 CacheEntry {
@@ -267,6 +338,7 @@ impl WalkCache {
                     links,
                     quads,
                     sidecars,
+                    stamp,
                 },
             );
         }
@@ -369,8 +441,18 @@ impl WalkCache {
                 links,
                 quads: fragment.lines().filter(|l| !l.is_empty()).count(),
                 sidecars,
+                stamp: None,
             },
         );
+    }
+
+    /// Keep `stamp` with the entry this run proved or produced for
+    /// `relpath`: what the file's size and time were when its bytes were
+    /// read. None forgets it.
+    pub fn set_stamp(&mut self, relpath: &str, stamp: Option<FileStamp>) {
+        if let Some(e) = self.fresh.get_mut(relpath) {
+            e.stamp = stamp;
+        }
     }
 
     /// Write the manifest of everything proven or produced THIS run —
@@ -397,9 +479,13 @@ impl WalkCache {
         rels.sort();
         for rel in rels {
             let e = &self.fresh[rel];
+            let (size, modified, changed) = match e.stamp {
+                Some((size, modified, changed)) => (size.to_string(), modified.to_string(), changed.to_string()),
+                None => ("-".to_string(), "-".to_string(), "-".to_string()),
+            };
             out.push_str(&format!(
-                "{}\t{}\t{}\t{}\t{}\t{}\n",
-                rel, e.bytes_hash, e.index_hash, e.links, e.quads, u8::from(e.sidecars)
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                rel, e.bytes_hash, e.index_hash, e.links, e.quads, u8::from(e.sidecars), size, modified, changed
             ));
         }
         let _ = fs::write(self.dir.join("manifest.tsv"), out);
@@ -640,4 +726,34 @@ mod tests {
         assert_eq!(reference_needle("README").as_deref(), Some("README"));
         assert_eq!(reference_needle("Notes/日本.md"), None);
     }
+    #[test]
+    fn a_stamp_is_kept_with_the_entry_and_read_back() {
+        let root = std::env::temp_dir().join(format!("git-lex-walkcache-stamp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let files = vec!["a.md".to_string(), "b.md".to_string()];
+        let mut c = WalkCache::empty(&root, "ctx", &files);
+        c.store("a.md", "bh", "ih", "", 0, true);
+        c.set_stamp("a.md", Some((12, 345, 678)));
+        c.store("b.md", "bh", "ih", "", 0, true);
+        c.save();
+        let loaded = WalkCache::load(&root, "ctx", &files).unwrap();
+        assert_eq!(loaded.entries["a.md"].stamp, Some((12, 345, 678)));
+        assert_eq!(loaded.entries["b.md"].stamp, None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_file_written_a_moment_ago_has_no_stamp_to_keep() {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        assert_eq!(settled_stamp(Some((1, now, 0))), None);
+        assert_eq!(settled_stamp(Some((1, now + 5_000_000_000, 0))), None, "a time in the future is not settled");
+        let old = now - 10_000_000_000;
+        assert_eq!(settled_stamp(Some((1, old, old))), Some((1, old, old)));
+        // An old modification time on a file whose entry just changed (a
+        // copy that kept the time) is not settled either.
+        assert_eq!(settled_stamp(Some((1, old, now))), None);
+        assert_eq!(settled_stamp(None), None);
+    }
+
 }

@@ -879,6 +879,9 @@ pub fn generate_frontmatter_nquads_with(
             .unwrap_or_else(|| crate::walkcache::WalkCache::empty(&root, &ctx_hash, &rel_files))
     };
     let changed_names = cache.changed_name_matcher();
+    // With no document added or removed, a file whose size and time are
+    // what they were when it was last read is not read again.
+    let trust_stamps = cache.changed_names().is_empty();
     // The tampered-sidecar belt: a sidecar dirty in git while its source
     // file is unchanged means the on-disk sidecar diverged from what the
     // last commit pinned — send its source through the full pipeline so
@@ -923,17 +926,17 @@ pub fn generate_frontmatter_nquads_with(
                     cache
                         .entries
                         .get(&relpath_str)
-                        .map(|e| (e.bytes_hash.clone(), e.index_hash.clone()))
+                        .map(|e| (e.bytes_hash.clone(), e.index_hash.clone(), e.stamp))
                 };
                 let is_md = md_index.contains(&relpath_str);
                 WalkJob { filepath, relpath_str, blob_hash, cached, is_md }
             })
             .collect();
-        let prepared = parallel_map(&jobs, cores, |parser, job| prepare_walk_file(parser, job, &md_index, &changed_names));
+        let prepared = parallel_map(&jobs, cores, |parser, job| prepare_walk_file(parser, job, &md_index, &changed_names, trust_stamps));
 
         for (job, prep) in jobs.into_iter().zip(prepared) {
             let WalkJob { filepath, relpath_str, blob_hash, .. } = job;
-            let (content, bytes_hash, md_links) = match prep {
+            let (content, bytes_hash, md_links, stamp) = match prep {
                 // Unreadable docs are LOUD and counted (review #23): skipping one
                 // bypasses the stale-sidecar removal below, so its existing sidecar
                 // keeps asserting facts the sync diff never sees vanish.
@@ -947,7 +950,7 @@ pub fn generate_frontmatter_nquads_with(
                     total_errors += 1;
                     continue;
                 }
-                PreparedFile::Unchanged { bytes_hash } => {
+                PreparedFile::Unchanged { bytes_hash, stamp } => {
                     // Cache hit: the file's bytes and index state are exactly what
                     // produced the stored fragment, and no belt forces it through.
                     // Its quads append verbatim; its sidecars are already right (same
@@ -964,6 +967,7 @@ pub fn generate_frontmatter_nquads_with(
                         cache.hit(&relpath_str, &bytes_hash, &blob_hash, opts.build_nquads)
                         && (entry.sidecars || !opts.write_sidecars)
                     {
+                        cache.set_stamp(&relpath_str, stamp);
                         cache_hits += 1;
                         total_links += entry.links;
                         total_facts += entry.quads;
@@ -973,11 +977,17 @@ pub fn generate_frontmatter_nquads_with(
                         continue;
                     }
                     // The fragment could not be read back: extract it after all.
+                    // Settled or not is decided before the read, as in
+                    // prepare_walk_file.
+                    let stamp = crate::walkcache::settled_stamp(crate::walkcache::stamp_of(filepath));
                     match fs::read_to_string(filepath) {
                         Ok(content) => {
                             let is_md = md_index.contains(&relpath_str);
                             let md_links = md_link_lines(&mut md_parser, is_md, &content, &relpath_str, &md_index);
-                            (content, bytes_hash, md_links)
+                            // Hashed here, not taken from the entry: the
+                            // file may not have been read yet this run.
+                            let bytes_hash = crate::walkcache::blob_hash_of(content.as_bytes());
+                            (content, bytes_hash, md_links, stamp)
                         }
                         Err(e) => {
                             eprintln!(
@@ -991,7 +1001,7 @@ pub fn generate_frontmatter_nquads_with(
                         }
                     }
                 }
-                PreparedFile::Changed { content, bytes_hash, md_links } => (content, bytes_hash, md_links),
+                PreparedFile::Changed { content, bytes_hash, md_links, stamp } => (content, bytes_hash, md_links, stamp),
             };
             let file_errors_start = total_errors;
             let file_nq_start = nq.len();
@@ -1164,6 +1174,7 @@ pub fn generate_frontmatter_nquads_with(
                     file_links,
                     opts.write_sidecars,
                 );
+                cache.set_stamp(&relpath_str, stamp);
             }
 
             // Emission ran for its gates (resolution errors, warnings); when the
@@ -1203,21 +1214,27 @@ struct WalkJob<'a> {
     filepath: &'a PathBuf,
     relpath_str: String,
     blob_hash: String,
-    /// The cached (bytes hash, index hash) that may still be valid
+    /// The cached (bytes hash, index hash, file stamp) that may still be valid
     /// (None = must extract).
-    cached: Option<(String, String)>,
+    cached: Option<(String, String, Option<crate::walkcache::FileStamp>)>,
     is_md: bool,
 }
 
 /// The parallel half's answer for one document.
 enum PreparedFile {
     Unreadable(String),
-    /// Bytes and index match the cache entry.
-    Unchanged { bytes_hash: String },
+    /// Bytes and index match the cache entry. `stamp`: the file's stamp
+    /// to keep with the entry, if it has settled.
+    Unchanged { bytes_hash: String, stamp: Option<crate::walkcache::FileStamp> },
     /// Needs extraction. `md_links`: None = not a markdown document;
     /// Some(None) = tree-sitter could not parse it; Some(Some(lines)) = its
     /// link lines, in extraction order.
-    Changed { content: String, bytes_hash: String, md_links: Option<Option<Vec<String>>> },
+    Changed {
+        content: String,
+        bytes_hash: String,
+        md_links: Option<Option<Vec<String>>>,
+        stamp: Option<crate::walkcache::FileStamp>,
+    },
 }
 
 /// A markdown document's link lines (see [`PreparedFile::Changed`]).
@@ -1247,7 +1264,18 @@ fn prepare_walk_file(
     job: &WalkJob,
     md_index: &HashSet<String>,
     changed_names: &crate::walkcache::ChangedNames,
+    trust_stamps: bool,
 ) -> PreparedFile {
+    // The stamp first, the bytes after: see walkcache::stamp_of.
+    let stamp = crate::walkcache::stamp_of(job.filepath);
+    if trust_stamps
+        && let Some((bytes_hash, index_hash, Some(kept))) = &job.cached
+        && *index_hash == job.blob_hash
+        && stamp == Some(*kept)
+    {
+        return PreparedFile::Unchanged { bytes_hash: bytes_hash.clone(), stamp };
+    }
+    let stamp = crate::walkcache::settled_stamp(stamp);
     let content = match fs::read_to_string(job.filepath) {
         Ok(c) => c,
         Err(e) => return PreparedFile::Unreadable(e.to_string()),
@@ -1256,13 +1284,13 @@ fn prepare_walk_file(
     if job
         .cached
         .as_ref()
-        .is_some_and(|(bh, ih)| *bh == bytes_hash && *ih == job.blob_hash)
+        .is_some_and(|(bh, ih, _)| *bh == bytes_hash && *ih == job.blob_hash)
         && !changed_names.mentioned_in(&content)
     {
-        return PreparedFile::Unchanged { bytes_hash };
+        return PreparedFile::Unchanged { bytes_hash, stamp };
     }
     let md_links = md_link_lines(parser, job.is_md, &content, &job.relpath_str, md_index);
-    PreparedFile::Changed { content, bytes_hash, md_links }
+    PreparedFile::Changed { content, bytes_hash, md_links, stamp }
 }
 
 /// `items.iter().map(f)` across `threads` threads, results in input order.

@@ -23,7 +23,7 @@ fn soul_md_is_installed_once_and_never_replaced() {
     let existing = base.join("existing");
     repo_at(&existing);
     std::fs::write(existing.join("SOUL.md"), "mine\n").unwrap();
-    std::env::set_current_dir(&existing).unwrap();
+    git_lex::enter_dir(&existing).unwrap();
     git_lex::kit::install_scaffold_files_from(&kit);
     assert_eq!(std::fs::read_to_string(existing.join("SOUL.md")).unwrap(), "mine\n");
     assert_eq!(std::fs::read_to_string(existing.join("AGENTS.md")).unwrap(), "agents\n");
@@ -31,10 +31,10 @@ fn soul_md_is_installed_once_and_never_replaced() {
     // A new repository gets the template.
     let fresh = base.join("fresh");
     repo_at(&fresh);
-    std::env::set_current_dir(&fresh).unwrap();
+    git_lex::enter_dir(&fresh).unwrap();
     git_lex::kit::install_scaffold_files_from(&kit);
     assert_eq!(std::fs::read_to_string(fresh.join("SOUL.md")).unwrap(), "template\n");
 
-    std::env::set_current_dir(std::env::temp_dir()).unwrap();
+    git_lex::enter_dir(std::env::temp_dir()).unwrap();
     let _ = std::fs::remove_dir_all(&base);
 }

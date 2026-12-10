@@ -131,7 +131,7 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
             && let Err(e) = fs::create_dir_all(path) {
                 return Err(Failure::new(format!("fatal: cannot create {}: {e}", path.display())));
             }
-        std::env::set_current_dir(path).expect("failed to cd into directory");
+        git_lex::enter_dir(path).expect("failed to cd into directory");
     }
 
     let root = match find_git_root() {
