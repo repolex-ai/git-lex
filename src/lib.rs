@@ -965,10 +965,10 @@ pub fn extract_kit_prefix(content: &str, short: &str) -> Option<(String, String)
 /// the line-based registry that came before, which recorded `init` only and
 /// kept no time.
 ///
-/// Liveness is NOT this file's job. An entry is never dropped because the repo
-/// was deleted or moved — a reader checks that `<path>/.lex` still exists and
-/// skips what doesn't (Rob's call, 2026-09-01). The file records use; the disk
-/// is the authority on what is still there.
+/// Every write drops the rows whose folder is gone (see [`folder_gone`]); a
+/// folder on an external volume that is not mounted keeps its row. A reader
+/// still checks that `<path>/.lex` exists and skips what doesn't, since a row
+/// can outlive its folder until the next write.
 fn registry_path() -> Option<PathBuf> {
     // HOME on macOS/Linux, USERPROFILE on Windows
     std::env::var("HOME")
@@ -1006,6 +1006,26 @@ fn entry_path(entry: &serde_json::Value) -> Option<&str> {
     entry.get("path").and_then(|p| p.as_str())
 }
 
+/// Is the folder at `path` gone for good? True only when the path is not
+/// found and the volume it lives on is there: a path under `/Volumes/<name>/`
+/// whose `/Volumes/<name>` is missing is an external disk that is not
+/// mounted, and its repository may come back when the disk does. Any error
+/// other than "not found" (a permission error, say) also keeps the row.
+fn folder_gone(path: &std::path::Path) -> bool {
+    match fs::metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return false,
+    }
+    let mut parts = path.components();
+    if parts.next() == Some(std::path::Component::RootDir)
+        && parts.next() == Some(std::path::Component::Normal("Volumes".as_ref()))
+        && let Some(std::path::Component::Normal(name)) = parts.next()
+    {
+        return std::path::Path::new("/Volumes").join(name).is_dir();
+    }
+    true
+}
+
 /// Two rows for one directory become one. A row written before a symlink
 /// existed keeps the path as it was typed then; once `~/repos` points at
 /// `/Volumes/f00/repos` (goodlux moved the repos on 2026-09-22), the same
@@ -1013,8 +1033,8 @@ fn entry_path(entry: &serde_json::Value) -> Option<&str> {
 /// `registry_key` does; rows that resolve alike merge into one row at the
 /// resolved path, with the latest `last_used` and whichever `genesis` was
 /// recorded. Keys git-lex does not know about are kept from the row that
-/// was used last. Nothing is dropped: a row whose directory is gone
-/// resolves to itself and stays, per the registry's rule.
+/// was used last. A row whose directory is gone resolves to itself; it was
+/// already dropped by `registry_update` unless its volume is unmounted.
 fn fold_same_directory(repos: &mut Vec<serde_json::Value>, key: impl Fn(&str) -> String) {
     let mut folded: Vec<serde_json::Value> = Vec::new();
     let mut at: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -1103,6 +1123,9 @@ fn registry_update(edit: impl FnOnce(&mut Vec<serde_json::Value>)) -> Result<(),
         }
 
     edit(&mut repos);
+    // Rows for repositories whose folder was deleted or moved go here, under
+    // the same lock, so the registry does not grow without end.
+    repos.retain(|e| entry_path(e).is_none_or(|p| !folder_gone(std::path::Path::new(p))));
     fold_same_directory(&mut repos, |p| registry_key(std::path::Path::new(p)));
     repos.sort_by(|a, b| entry_path(a).unwrap_or("").cmp(entry_path(b).unwrap_or("")));
     doc["repos"] = serde_json::Value::Array(repos);
