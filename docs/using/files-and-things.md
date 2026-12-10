@@ -118,7 +118,7 @@ A document carries no date line. The store works both dates out from the commits
 * Query them like any other property (`?doc git-lex:updatedDate ?date`). Do not write them into frontmatter.
 
 #### Author (`author`)
-`git lex create` fills in who is writing: `w4r3z-on-claude-fable-5-2` when the session's model can be read, the bare username when it cannot, and a person's bare username. It is a statement by the writer, not a proof; the commit's signature is the proof. `git lex save` never changes it, and a second author is added by hand as a second list entry.
+`git lex create` fills in who is writing: `alice-on-claude-fable-5-2` when the session's model can be read, the bare username when it cannot, and a person's bare username. It is a statement by the writer, not a proof; the commit's signature is the proof. `git lex save` never changes it, and a second author is added by hand as a second list entry.
 
 #### Cross-Namespace References
 The `<namespace/Class/identifier>` form in `id` and `relatedToId` allows documents to reference objects defined in entirely different kits without requiring compile-time coordination. The namespace resolution is driven dynamically by the referenced value.

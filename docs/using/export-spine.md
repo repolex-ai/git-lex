@@ -23,21 +23,21 @@ comfortably inside modern context windows.
 syncing must not put a fresh name on stale content). Layout:
 
 ```
-# genesis_sha: 495d8c70
-# soul: W4R3Z
-# repo: 7R1PL3F0RC3/W4R3Z
+# genesis_sha: 0a1b2c3d
+# soul: Alice
+# repo: mysquad/alice
 @base <https://repolex.ai/>
 @prefix soul: <https://repolex.ai/ontology/soul/>
 
 ?s	?p	?o
-<soul/Note/kira>	git-lex:title	"Kira"
+<soul/Note/first-note>	git-lex:title	"First note"
 ```
 
 - **Identity header**: Identifies which entity this file represents — so a cache holding many
   spines can attribute every fact, and `# repo` + a `fileId` row
   reconstructs a real path on disk.
 - **Prefix lines**: Only the prefixes actually used. Instance IRIs are
-  relativized against `@base` (`<copia/Being/w4r3z>`), following standard
+  relativized against `@base` (`<copia/Being/alice>`), following standard
   Turtle rules without invented prefixes.
 - **Rows**: Tab-separated, shaped like W3C SPARQL
   1.1 TSV results, native to standard text processing and database imports. One fact per line.
