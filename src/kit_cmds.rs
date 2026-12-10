@@ -1000,6 +1000,16 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
             return Err(Failure::new(""));
         }
     };
+    // A kit that builds on another is not installed without it.
+    let missing = git_lex::kit::missing_requirements(&root, &kit_dir);
+    if !missing.is_empty() {
+        let _ = fs::remove_dir_all(&kit_dir);
+        return Err(Failure::new([
+            format!("Kit '{}' needs {}, which this repository does not have.", canonical_spec, missing.join(" and ")),
+            String::from("Install what it needs first: an add-on kit with `git lex kit-add <kit>`; a main kit is chosen at `git lex init --kit <kit>`."),
+            String::from("Nothing was changed."),
+        ].join("\n")));
+    }
     println!("Kit fetched at {}.", kit_dir.strip_prefix(&root).unwrap_or(&kit_dir).display());
 
     // Record in repo.yml FIRST: repo.yml is the only answer to "which kits
@@ -1091,6 +1101,15 @@ pub(crate) fn cmd_kit_remove(kit_spec: String, force: bool) -> Outcome {
         });
     if !in_optionals {
         return Err(Failure::with_code(format!("Kit '{}' is not in optional_kits. Nothing to remove.", canonical_spec), 0));
+    }
+
+    // A kit another installed kit builds on stays until that one is gone.
+    let needed_by = git_lex::kit::kits_requiring(&root, &org, &repo, &resolve_kit_spec(&canonical_spec).2);
+    if !needed_by.is_empty() {
+        return Err(Failure::new([
+            format!("Kit '{}' is needed by {}.", canonical_spec, needed_by.join(" and ")),
+            String::from("Remove that first, then this one. Nothing was changed."),
+        ].join("\n")));
     }
 
     // Identify the kit's content folder for the prompt. read folder_base
