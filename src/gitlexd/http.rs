@@ -392,12 +392,70 @@ async fn health(State(d): State<Arc<Daemon>>) -> Json<serde_json::Value> {
     }))
 }
 
+/// A store's commit to answer git questions at: the one it is synced to,
+/// so the answer agrees with what its graph holds.
+fn synced_commit(soul: &Soul) -> Result<String, Box<Response>> {
+    soul.status().synced_to.ok_or_else(|| {
+        Box::new(err(StatusCode::CONFLICT, "this store has not been synced yet — POST its /sync first".to_string()))
+    })
+}
+
+/// An answer read from git, with the commit it was read at in the
+/// `X-Git-Lex-Head` header, so a client can keep what it built from it.
+fn at_commit(head: &str, body: impl IntoResponse) -> Response {
+    let mut r = body.into_response();
+    if let Ok(v) = axum::http::HeaderValue::from_str(head) {
+        r.headers_mut().insert("x-git-lex-head", v);
+    }
+    r
+}
+
+/// `GET /git-lex/{org}/{store}/commits`: the commits up to the synced one,
+/// oldest first, each with its ordinal and its author's date.
+async fn commits(State(d): State<Arc<Daemon>>, AxPath(store): AxPath<(String, String)>) -> Response {
+    let soul = match find(&d, &store.0, &store.1) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let head = match synced_commit(&soul) {
+        Ok(h) => h,
+        Err(r) => return *r,
+    };
+    let (path, at) = (soul.path.clone(), head.clone());
+    match tokio::task::spawn_blocking(move || super::gitroutes::commits(&path, &at)).await {
+        Ok(Ok(rows)) => at_commit(&head, Json(rows)),
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+/// `GET /git-lex/{org}/{store}/paths`: every file at the synced commit, with
+/// the ordinal of the commit it first appeared in and how many touched it.
+async fn paths(State(d): State<Arc<Daemon>>, AxPath(store): AxPath<(String, String)>) -> Response {
+    let soul = match find(&d, &store.0, &store.1) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let head = match synced_commit(&soul) {
+        Ok(h) => h,
+        Err(r) => return *r,
+    };
+    let (path, at) = (soul.path.clone(), head.clone());
+    match tokio::task::spawn_blocking(move || super::gitroutes::paths(&path, &at)).await {
+        Ok(Ok(rows)) => at_commit(&head, Json(rows)),
+        Ok(Err(e)) => err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 pub fn router(d: Arc<Daemon>) -> Router {
     Router::new()
         .route("/git-lex/{squad}/{username}/sparql", get(sparql_get).post(sparql_post))
         .route("/git-lex/{squad}/{username}/info", get(info))
         .route("/git-lex/{squad}/{username}/query", get(stored_list).post(stored_one))
         .route("/git-lex/{squad}/{username}/sync", post(sync))
+        .route("/git-lex/{squad}/{username}/commits", get(commits))
+        .route("/git-lex/{squad}/{username}/paths", get(paths))
         .route("/git-lex/{squad}/{username}", delete(forget))
         .route("/git-lex/stores", get(stores))
         .route("/git-lex/health", get(health))

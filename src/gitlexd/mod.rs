@@ -11,6 +11,7 @@
 
 pub mod client;
 pub mod daemon;
+pub mod gitroutes;
 pub mod http;
 pub mod session;
 
