@@ -4,7 +4,7 @@ use git_lex::identity::{self, Bound};
 use git_lex::{Failure, Outcome, require_git_root};
 
 fn host() -> Outcome<std::path::PathBuf> {
-    identity::host_dir().ok_or_else(|| Failure::new("fatal: no home directory, so no ~/.lex/identity to keep the list of agents' keys in"))
+    identity::host_dir().ok_or_else(|| Failure::new("fatal: no home directory, so no identity folder to keep the list of agents' keys in"))
 }
 
 /// The soul this session belongs to, by the same rule `git lex query` uses.
