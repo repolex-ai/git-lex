@@ -581,6 +581,64 @@ pub fn remote_kit_sha(kit_spec: &str) -> Option<String> {
     pick_ref_sha(&String::from_utf8_lossy(&out.stdout), at)
 }
 
+/// The newest release among `git ls-remote --tags` lines: the highest tag
+/// of the form `v1.2.3` or `1.2.3`. Any other tag (a pre-release, a name)
+/// is not a release.
+fn pick_newest_release(ls_remote: &str) -> Option<String> {
+    ls_remote
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter_map(|(_, name)| name.trim().strip_prefix("refs/tags/"))
+        .filter(|tag| !tag.ends_with("^{}"))
+        .filter_map(|tag| {
+            let mut parts = tag.strip_prefix('v').unwrap_or(tag).split('.');
+            let version: [u64; 3] = [parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?];
+            parts.next().is_none().then_some((version, tag))
+        })
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, tag)| tag.to_string())
+}
+
+/// The newest release tag of a kit's repository, or `None` when it has no
+/// release or cannot be asked.
+pub fn newest_release_tag(kit_spec: &str) -> Option<String> {
+    let (org, repo, _) = resolve_kit_spec(kit_spec);
+    let out = Command::new("git")
+        .args(["ls-remote", "--tags", &format!("https://github.com/{org}/{repo}")])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    pick_newest_release(&String::from_utf8_lossy(&out.stdout))
+}
+
+/// What a newly installed kit is written as in repo.yml, and so what is
+/// fetched: `org/repo@ref` with the ref the caller gave; without one, the
+/// entry repo.yml already has for this kit (`listed`), so a second init
+/// does not move a kit; without that, the kit's newest release; and for a
+/// kit with no release, plain `org/repo`, which follows its `main` branch.
+pub fn install_spec(given: &str, listed: Option<&str>) -> String {
+    let (org, repo, _) = resolve_kit_spec(given);
+    let kit = format!("{org}/{repo}");
+    if let Some(at) = crate::split_kit_ref(given).1 {
+        return format!("{kit}@{at}");
+    }
+    if let Some(listed) = listed {
+        let (o, r, _) = resolve_kit_spec(listed);
+        if o == org && r == repo {
+            return match crate::split_kit_ref(listed).1 {
+                Some(at) => format!("{kit}@{at}"),
+                None => kit,
+            };
+        }
+    }
+    match newest_release_tag(&kit) {
+        Some(tag) => format!("{kit}@{tag}"),
+        None => kit,
+    }
+}
+
 /// From `git ls-remote` lines, the commit `at` names: the commit an
 /// annotated tag points at, else a plain tag, else a branch.
 fn pick_ref_sha(ls_remote: &str, at: &str) -> Option<String> {
@@ -1488,12 +1546,13 @@ pub fn fetch_and_validate_optional_kit(kit_spec: &str) -> crate::Outcome<KitFetc
         return Ok(KitFetchOutcome::FetchFailed);
     }
 
-    if !fetch_kit_from_github(kit_spec, &kit_dir)? {
+    let sha = remote_kit_sha(kit_spec);
+    if !fetch_kit_at(kit_spec, &kit_dir, sha.as_deref())? {
         let _ = fs::remove_dir_all(&kit_dir);
         return Ok(KitFetchOutcome::FetchFailed);
     }
 
-    if let Some(sha) = remote_kit_sha(kit_spec) {
+    if let Some(sha) = sha {
         record_kit_sha(&kit_dir, &sha);
     }
 
@@ -1842,6 +1901,23 @@ mod tests {
         let got = read_repo_yml_optional_kits(&p);
         assert_eq!(got, vec!["a/b".to_string()]);
         std::fs::remove_dir_all(p.parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn newest_release_is_the_highest_version_tag() {
+        let ls = "a1\trefs/tags/v0.9.0\na2\trefs/tags/v0.10.0\na3\trefs/tags/v0.10.0^{}\na4\trefs/tags/v1.0.0-rc1\na5\trefs/tags/nightly\na6\trefs/tags/0.2.5\n";
+        assert_eq!(pick_newest_release(ls).as_deref(), Some("v0.10.0"));
+        assert_eq!(pick_newest_release("a1\trefs/tags/nightly\n"), None);
+        assert_eq!(pick_newest_release(""), None);
+    }
+
+    #[test]
+    fn install_spec_keeps_a_given_ref_and_a_listed_entry() {
+        // Neither case asks the network.
+        assert_eq!(install_spec("copia@v0.2.0", None), "repolex-ai/git-lex-kit-copia@v0.2.0");
+        assert_eq!(install_spec("copia@main", Some("repolex-ai/git-lex-kit-copia@v0.1.0")), "repolex-ai/git-lex-kit-copia@main");
+        assert_eq!(install_spec("copia", Some("repolex-ai/git-lex-kit-copia@v0.1.0")), "repolex-ai/git-lex-kit-copia@v0.1.0");
+        assert_eq!(install_spec("copia", Some("copia")), "repolex-ai/git-lex-kit-copia");
     }
 
     #[test]

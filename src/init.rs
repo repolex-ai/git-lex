@@ -15,7 +15,7 @@ use git_lex::{find_git_root, registry_add, resolve_kit_spec};
 use git_lex::git::auto_commit_snapshot;
 use crate::harness;
 use crate::hooks;
-use git_lex::kit::{collect_init_variables, fetch_kit_from_github, install_scaffold_files_from,
+use git_lex::kit::{collect_init_variables, install_scaffold_files_from,
                  kit_config_bool, kit_config_str, read_repo_yml_fields};
 use crate::kit_cmds;
 use git_lex::ontology::{self, get_kit_types};
@@ -155,6 +155,20 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     let kit_name = kit.as_deref().unwrap_or(BASE_KIT);
     let (kit_org, kit_repo, kit_short) = resolve_kit_spec(kit_name);
     let kit_spec = format!("{}/{}", kit_org, kit_repo);
+    // What is fetched and written to repo.yml: the kit at the ref given, at
+    // the ref repo.yml already holds it at, or at its newest release. The
+    // base kit is not listed in repo.yml and follows its main branch.
+    let kit_install = if kit_spec == BASE_KIT {
+        kit_spec.clone()
+    } else {
+        let listed = git_lex::RepoYml::load(&root).domain_kit();
+        let install = git_lex::kit::install_spec(kit_name, listed.as_deref());
+        match git_lex::split_kit_ref(&install).1 {
+            Some(at) => println!("Kit {kit_spec}: installing {at}."),
+            None => println!("Kit {kit_spec}: no release yet, following its main branch."),
+        }
+        install
+    };
 
     let lex_dir = git_lex::layout::lex_dir(&root);
 
@@ -196,7 +210,7 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     // by the scaffold installer below — no hardcoded ontology block needed.
 
     // Install kit(s) — extracted step, see fn doc.
-    fetch_kits(&lex_dir, kit_name, &kit_spec, &kit_org, &kit_repo)?;
+    fetch_kits(&lex_dir, &kit_install, &kit_spec, &kit_org, &kit_repo)?;
 
     // Create the machine-local pocket for derived data (oxigraph store, etc.)
     // — gitignored via the managed engine block below, never committed.
@@ -216,7 +230,7 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     // if the user ran init once without --kit and then runs again with
     // --kit X, the kit: field needs to change from "none" to the new spec.
     let repo_yml_path = lex_dir.join("repo.yml");
-    write_repo_yml(&repo_yml_path, &root, &kit_spec)?;
+    write_repo_yml(&repo_yml_path, &root, &kit_install)?;
 
     // README
     let readme_path = lex_dir.join("README.md");
@@ -429,7 +443,9 @@ fn closing_message(r: &Report) -> String {
 // ─── init steps: the parts of cmd_init, one function each ─────────────
 
 /// init step: fetch and install the base kit (always) plus the domain
-/// kit (when different). Any fetch failure aborts init — partial kit
+/// kit (when different), each at one exact commit when the remote can be
+/// asked, and record that commit beside the kit. `kit_name` may carry the
+/// ref to install (`org/repo@ref`). Any fetch failure aborts init — partial kit
 /// state is worse than none, and the only failure mode here is
 /// network/auth.
 fn fetch_kits(lex_dir: &std::path::Path, kit_name: &str, kit_spec: &str, org: &str, repo: &str) -> Outcome {
@@ -441,7 +457,11 @@ fn fetch_kits(lex_dir: &std::path::Path, kit_name: &str, kit_spec: &str, org: &s
     let base_dir = lex_kit_root.join(&base_org).join(&base_repo);
     fs::create_dir_all(&base_dir).ok();
     println!("Downloading base kit {}/{}...", base_org, base_repo);
-    if fetch_kit_from_github(BASE_KIT, &base_dir)? {
+    let base_sha = git_lex::kit::remote_kit_sha(BASE_KIT);
+    if git_lex::kit::fetch_kit_at(BASE_KIT, &base_dir, base_sha.as_deref())? {
+        if let Some(sha) = &base_sha {
+            git_lex::kit::record_kit_sha(&base_dir, sha);
+        }
         println!("Base kit installed.");
     } else {
         return Err(Failure::new([String::from("Failed to fetch base kit from GitHub."), format!("Check network access to https://github.com/{}/{}", base_org, base_repo)].join("\n")));
@@ -452,7 +472,11 @@ fn fetch_kits(lex_dir: &std::path::Path, kit_name: &str, kit_spec: &str, org: &s
     if kit_spec != format!("{}/{}", base_org, base_repo) {
         fs::create_dir_all(&kit_dir).ok();
         println!("Downloading additional kit {}/{}...", org, repo);
-        if fetch_kit_from_github(kit_name, &kit_dir)? {
+        let sha = git_lex::kit::remote_kit_sha(kit_name);
+        if git_lex::kit::fetch_kit_at(kit_name, &kit_dir, sha.as_deref())? {
+            if let Some(sha) = &sha {
+                git_lex::kit::record_kit_sha(&kit_dir, sha);
+            }
             println!("Additional kit installed.");
         } else {
             return Err(Failure::new([format!("Failed to fetch kit '{}' from GitHub.", kit_name), format!("Check that https://github.com/{}/{} exists and you have network access.", org, repo)].join("\n")));
