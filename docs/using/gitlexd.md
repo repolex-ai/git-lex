@@ -115,3 +115,37 @@ Everything else is refused with `403` before any route runs:
 
 Programs that are not browsers (curl, `git lex query`, git-lex-ui's server)
 send no origin and are unaffected.
+
+## Who may ask
+
+gitlexd reads the mode the whole Subtexture stack shares: `auth_mode` in
+`~/.config/subtexture/config.toml`, or the `SUBTEXTURE_AUTH_MODE`
+environment variable. A change is picked up within two seconds, with no
+restart. `GET /git-lex/health` reports it as `authMode`.
+
+- **permissive** (the default, and what you have with no such file): a
+  request with no token may read and sync any store. A token that is sent
+  must be good, and a sync or delete made with one must be to the caller's
+  own store, or come from the person the machine belongs to.
+- **enforced**: every request that names a store needs
+  `Authorization: Bearer <token>`. A store is synced or deleted only by its
+  owner or the machine's owner. It is read by them, and by whoever its
+  graph is shared with.
+
+A setting that cannot be read is treated as enforced.
+
+Sharing is declared in the store's own `.lex/repo.yml`:
+
+```yaml
+visibility: shared        # private (the default), shared or public
+readable_by:
+  - https://repolex.ai/mysquad
+```
+
+`GET /git-lex/stores` lists the stores the caller may read. Each row carries
+`org`, `store` and `graphs`: one entry for the now view, with its `owner`,
+`visibility` and `readableBy`. Once enforced, `folder` is given only to the
+store's owner and the machine's owner.
+
+A service acting for someone needs the scope `git-lex:read` to read and
+`git-lex:write` to sync or delete.

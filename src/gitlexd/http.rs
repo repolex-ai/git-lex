@@ -257,9 +257,8 @@ fn keyring() -> &'static tessera::Keyring {
 /// `Authorization: Bearer` token it sent. The same answer every daemon of
 /// the stack gives, so a caller can see its identity arrive.
 ///
-/// gitlexd reads who is asking and refuses nobody for it yet: a query is
-/// answered whatever this says. Turning that into a refusal is a separate
-/// step, taken once every caller sends a token (goodlux, 2026-11-21).
+/// Whether that decides what the caller may do depends on the mode in
+/// force, which `enforcing` reports.
 async fn whoami(headers: HeaderMap) -> Json<serde_json::Value> {
     let authorization = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
     let keys = keyring();
@@ -278,7 +277,7 @@ async fn whoami(headers: HeaderMap) -> Json<serde_json::Value> {
     };
     let mut out = out;
     out["provider"] = serde_json::json!(keys.provider_name());
-    out["enforcing"] = serde_json::json!(false);
+    out["enforcing"] = serde_json::json!(super::access::auth_mode().is_enforced());
     Json(out)
 }
 
@@ -376,13 +375,111 @@ async fn forget(State(d): State<Arc<Daemon>>, AxPath(store): AxPath<(String, Str
     (StatusCode::OK, Json(serde_json::json!({ "forgotten": true, "squad": store.0, "username": store.1 }))).into_response()
 }
 
-async fn stores(State(d): State<Arc<Daemon>>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "stores": d.souls().iter().map(|s| soul_json(s)).collect::<Vec<_>>() }))
+/// A refusal as an answer: the status and reason tessera gives, and the
+/// `WWW-Authenticate` header where one applies.
+fn refused(denial: &tessera::Denial) -> Response {
+    let status = StatusCode::from_u16(denial.http_status()).unwrap_or(StatusCode::FORBIDDEN);
+    let mut r = err(status, denial.reason().to_string());
+    if let Some(v) = denial.www_authenticate().and_then(|v| HeaderValue::from_str(&v).ok()) {
+        r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+    }
+    r
+}
+
+/// Who sent the request, from its token. A token that was sent and is not
+/// good is refused in either mode: only its absence is ever overlooked.
+fn caller_of(headers: &HeaderMap) -> Result<Option<tessera::Caller>, Box<Response>> {
+    let authorization = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    keyring().identify(authorization, crate::identity::now_secs()).map_err(|why| {
+        Box::new(refused(&tessera::Denial::Unauthenticated(format!("the token was not accepted: {}", why.0))))
+    })
+}
+
+/// Every request that names a store passes here before its handler: the
+/// caller must be allowed what the route does to that store. One place, so
+/// a route added later is covered without being remembered.
+async fn permitted(State(d): State<Arc<Daemon>>, req: Request, next: Next) -> Response {
+    use super::access::{auth_mode, need_of, Described};
+    let Some((org, store, need)) = need_of(req.method(), req.uri().path()) else {
+        return next.run(req).await;
+    };
+    let caller = match caller_of(req.headers()) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let mode = auth_mode();
+    // A name that is no store, or two, is the handler's to answer, once
+    // the caller is known to be someone: an enforced machine tells a
+    // stranger nothing about which stores exist.
+    let hits = held(&d, &org, &store);
+    let [soul] = hits.as_slice() else {
+        if mode.is_enforced() && caller.is_none() {
+            return refused(&tessera::Denial::Unauthenticated(format!(
+                "{org}/{store} requires Authorization: Bearer <token>"
+            )));
+        }
+        return next.run(req).await;
+    };
+    let Some(described) = Described::of(soul) else {
+        return next.run(req).await;
+    };
+    let owner = keyring().owner().ok().flatten();
+    match described.permits(mode, caller.as_ref(), need, owner.as_ref()) {
+        Ok(()) => next.run(req).await,
+        Err(denial) => refused(&denial),
+    }
+}
+
+/// `GET /git-lex/stores`: every store the caller may read, each with the
+/// description of its graph. The folder a store is in is told only to the
+/// store's owner and the machine's, once the machine is enforced.
+async fn stores(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Response {
+    use super::access::{auth_mode, Described, Need};
+    let caller = match caller_of(&headers) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    let mode = auth_mode();
+    let owner = keyring().owner().ok().flatten();
+    let mut rows = Vec::new();
+    for s in d.souls() {
+        let mut row = soul_json(&s);
+        match Described::of(&s) {
+            Some(described) => {
+                if described.permits(mode, caller.as_ref(), Need::Read, owner.as_ref()).is_err() {
+                    continue;
+                }
+                row["org"] = serde_json::json!(described.org);
+                row["store"] = serde_json::json!(described.store);
+                row["graphs"] = serde_json::json!(described
+                    .graphs
+                    .iter()
+                    .map(|g| serde_json::json!({
+                        "graph": g.graph,
+                        "kind": g.kind,
+                        "owner": g.owner,
+                        "visibility": g.visibility.as_str(),
+                        "readableBy": g.readable_by,
+                    }))
+                    .collect::<Vec<_>>());
+                if mode.is_enforced() && !described.is_owners(caller.as_ref(), owner.as_ref()) {
+                    row.as_object_mut().map(|o| o.remove("folder"));
+                }
+            }
+            // A repository with no names yet cannot be asked anything; it
+            // is listed, for the machine's owner to see, only while open.
+            None if mode.is_enforced() => continue,
+            None => row["graphs"] = serde_json::json!([]),
+        }
+        rows.push(row);
+    }
+    Json(serde_json::json!({ "stores": rows })).into_response()
 }
 
 async fn health(State(d): State<Arc<Daemon>>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "ok": true,
+        "authMode": super::access::auth_mode().as_str(),
         "pid": std::process::id(),
         "version": env!("CARGO_PKG_VERSION"),
         "uptime_secs": d.started.elapsed().as_secs(),
@@ -460,6 +557,7 @@ pub fn router(d: Arc<Daemon>) -> Router {
         .route("/git-lex/stores", get(stores))
         .route("/git-lex/health", get(health))
         .route("/git-lex/whoami", get(whoami))
+        .layer(middleware::from_fn_with_state(Arc::clone(&d), permitted))
         .with_state(d)
         .layer(middleware::from_fn(local_only))
 }
