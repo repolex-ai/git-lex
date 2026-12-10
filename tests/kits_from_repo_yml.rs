@@ -160,7 +160,9 @@ fn kit_add_ghost_offline(root: &Path) -> String {
     fs::set_permissions(bin.join("curl"), fs::Permissions::from_mode(0o755)).unwrap();
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let out = Command::new(env!("CARGO_BIN_EXE_git-lex"))
-        .args(["kit-add", "repolex-ai/git-lex-kit-ghost"])
+        // A ref is named so that nothing has to be asked of the network:
+        // without one, kit-add asks the kit's repository for its releases.
+        .args(["kit-add", "repolex-ai/git-lex-kit-ghost@main"])
         .current_dir(root)
         .env("HOME", root.join(".home"))
         .env("PATH", path)
