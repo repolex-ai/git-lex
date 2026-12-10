@@ -69,21 +69,21 @@ pub fn paths(repo_dir: &Path, head: &str) -> Result<Vec<PathRow>, String> {
         return Err(format!("git log failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     let mut touched: std::collections::HashMap<Vec<u8>, (usize, usize)> = std::collections::HashMap::new();
-    // With -z each commit is `\0<sha>\n` then its paths, each ended by `\0`.
-    let mut ord = None;
+    // With -z the log is fields ended by `\0`: an empty field, the commit's
+    // sha, then its paths, the first of them after a line end. So a field
+    // is a sha by where it stands (after an empty one), never by how it
+    // looks: a file may be named with forty hex digits.
+    let (mut ord, mut after_empty, mut after_sha) = (None, true, false);
     for field in out.stdout.split(|b| *b == 0) {
-        let field = field.strip_prefix(b"\n").unwrap_or(field);
-        if field.is_empty() {
-            continue;
-        }
-        if let Some((sha, rest)) = split_sha(field) {
-            ord = ords.get(sha).copied();
-            if rest.is_empty() {
-                continue;
-            }
-            count(&mut touched, rest, ord);
+        let field = if after_sha { field.strip_prefix(b"\n").unwrap_or(field) } else { field };
+        if field.is_empty() || field == b"\n" {
+            (after_empty, after_sha) = (true, false);
+        } else if after_empty {
+            ord = std::str::from_utf8(field).ok().and_then(|sha| ords.get(sha.trim())).copied();
+            (after_empty, after_sha) = (false, true);
         } else {
             count(&mut touched, field, ord);
+            after_sha = false;
         }
     }
 
@@ -107,17 +107,6 @@ pub fn paths(repo_dir: &Path, head: &str) -> Result<Vec<PathRow>, String> {
     })
     .map_err(|e| format!("cannot list the files at {head}: {e}"))?;
     Ok(rows)
-}
-
-/// `<40 hex>\n<rest>` → the sha and what follows the line end.
-fn split_sha(field: &[u8]) -> Option<(&str, &[u8])> {
-    let (sha, rest) = field.split_at_checked(40)?;
-    let sha = std::str::from_utf8(sha).ok().filter(|s| s.bytes().all(|b| b.is_ascii_hexdigit()))?;
-    match rest {
-        [] => Some((sha, rest)),
-        [b'\n', rest @ ..] => Some((sha, rest)),
-        _ => None,
-    }
 }
 
 fn count(touched: &mut std::collections::HashMap<Vec<u8>, (usize, usize)>, path: &[u8], ord: Option<usize>) {
@@ -179,6 +168,16 @@ mod tests {
     #[test]
     fn paths_are_the_files_at_that_commit_with_their_place_in_history() {
         let dir = repo("paths");
+        // A file named like a commit id, an empty commit and a merge are
+        // all in the log.
+        let hexname = "0123456789abcdef0123456789abcdef01234567";
+        std::fs::write(dir.join(hexname), "x").unwrap();
+        std::fs::write(dir.join("zz.md"), "z").unwrap();
+        git(&dir, &["add", "-A"]);
+        git(&dir, &["commit", "-q", "-m", "hex"]);
+        git(&dir, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+        git(&dir, &["rm", "-q", hexname, "zz.md"]);
+        git(&dir, &["commit", "-q", "-m", "gone"]);
         // a.md is edited, then moved: the new path is born at the move.
         std::fs::write(dir.join("a.md"), "a2").unwrap();
         git(&dir, &["commit", "-q", "-am", "three"]);
@@ -186,8 +185,13 @@ mod tests {
         git(&dir, &["commit", "-q", "-m", "four"]);
         let head = git(&dir, &["rev-parse", "HEAD"]);
         let third = git(&dir, &["rev-parse", "HEAD~1"]);
+        let with_hex = git(&dir, &["rev-parse", "HEAD~3"]);
         let row = |path: &str, born, commits| PathRow { path: path.to_string(), born, commits };
-        assert_eq!(paths(&dir, &head).unwrap(), vec![row("Notes/deep/b c.md", 2, 1), row("moved.md", 4, 1)]);
+        assert_eq!(
+            paths(&dir, &with_hex).unwrap(),
+            vec![row(hexname, 3, 1), row("Notes/deep/b c.md", 2, 1), row("a.md", 1, 1), row("zz.md", 3, 1)]
+        );
+        assert_eq!(paths(&dir, &head).unwrap(), vec![row("Notes/deep/b c.md", 2, 1), row("moved.md", 7, 1)]);
         assert_eq!(paths(&dir, &third).unwrap(), vec![row("Notes/deep/b c.md", 2, 1), row("a.md", 1, 2)]);
         let _ = std::fs::remove_dir_all(&dir);
     }
