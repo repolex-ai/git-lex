@@ -977,7 +977,9 @@ pub fn generate_frontmatter_nquads_with(
                         continue;
                     }
                     // The fragment could not be read back: extract it after all.
-                    let stamp = crate::walkcache::stamp_of(filepath);
+                    // Settled or not is decided before the read, as in
+                    // prepare_walk_file.
+                    let stamp = crate::walkcache::settled_stamp(crate::walkcache::stamp_of(filepath));
                     match fs::read_to_string(filepath) {
                         Ok(content) => {
                             let is_md = md_index.contains(&relpath_str);
@@ -985,7 +987,7 @@ pub fn generate_frontmatter_nquads_with(
                             // Hashed here, not taken from the entry: the
                             // file may not have been read yet this run.
                             let bytes_hash = crate::walkcache::blob_hash_of(content.as_bytes());
-                            (content, bytes_hash, md_links, crate::walkcache::settled_stamp(stamp))
+                            (content, bytes_hash, md_links, stamp)
                         }
                         Err(e) => {
                             eprintln!(

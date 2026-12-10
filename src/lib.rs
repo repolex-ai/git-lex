@@ -105,13 +105,19 @@ pub fn find_git_root() -> Option<PathBuf> {
             // can stop being true while this process runs: `git lex init`
             // asks first and runs `git init` after.
             if found.is_some() {
-                memo.lock().unwrap().insert(cwd, found.clone());
+                memo.lock().unwrap().insert(cwd.clone(), found.clone());
             }
             found
         }
     };
+    // Kept only if the directory is still the one the answer is for: a
+    // change of directory on another thread in between must not leave the
+    // old root kept for good.
     if found.is_some() {
-        *ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner()) = found.clone();
+        let mut here = ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner());
+        if std::env::current_dir().ok().as_ref() == Some(&cwd) {
+            *here = found.clone();
+        }
     }
     found
 }
@@ -122,8 +128,9 @@ static ROOT_HERE: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None
 /// Change this process's directory. Every change goes through here, so
 /// that [`find_git_root`] stops giving the root of the directory left.
 pub fn enter_dir(path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
+    let mut here = ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner());
     std::env::set_current_dir(path)?;
-    *ROOT_HERE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *here = None;
     Ok(())
 }
 

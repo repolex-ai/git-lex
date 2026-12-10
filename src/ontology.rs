@@ -293,7 +293,11 @@ fn kit_shapes_path(kit: &str) -> Option<PathBuf> {
         let name = dir.file_name()?.to_string_lossy().to_string();
         Some(dir.join(format!("{}-shapes.ttl", name)))
     });
-    memo.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (stamp, path.clone()));
+    // Only a path that was found is kept: a kit's folder can appear
+    // without repo.yml changing.
+    if path.is_some() {
+        memo.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (stamp, path.clone()));
+    }
     path
 }
 
