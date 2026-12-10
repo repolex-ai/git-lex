@@ -40,9 +40,12 @@ moved from and to, or that it was already current (or that it could not tell,
 when GitHub could not be asked), and records the commit it installed in
 `.lex/kit/<org>/<repo>/.kit-sha`.
 
-Because every install follows `main`, a push to a kit's `main` branch reaches
-every repository at its next `kit-update`. Pinning a repository to a kit
-release is planned but not available yet.
+A kit with no ref follows `main`: a push to its `main` branch reaches the
+repository at its next `kit-update`. To hold a kit where it is, give it a
+ref: `git lex kit-update <kit> --to <tag, branch or commit>` checks that the
+kit's repository has it, writes `<kit>@<ref>` into `.lex/repo.yml`, and
+installs it. A kit held at a tag or commit is not fetched again until you
+move it; `--to main` follows `main` again. The base kit cannot be held yet.
 
 ---
 
@@ -53,6 +56,8 @@ git lex init --kit soul      # Install a domain kit during repository setup
 git lex kit-add copia        # Layer an optional kit onto the repository
 git lex kit-update           # Fetch every installed kit again from the tip of its main branch
 git lex kit-update copia     # Same as above: every kit is refreshed, so they stay in step
+git lex kit-update copia --to v0.2.0   # Hold copia at a tag, branch or commit, and say so in .lex/repo.yml
+git lex kit-update copia --to main     # Follow copia's main branch again
 git lex kit-remove copia     # Remove an optional kit from the repository
 ```
 

@@ -264,14 +264,24 @@ enum Commands {
     Nuke,
     /// Re-download and reinstall the kit without touching content or extractions
     ///
-    /// Every kit is fetched again from GitHub at the tip of its `main` branch.
-    /// Kit files always converge to the kit's version: a local file that
-    /// differs is overwritten — no backup copies, the old bytes live in git
-    /// history (`git log -p -- <file>`). `SOUL.md` is never overwritten.
+    /// Every kit is fetched again from GitHub: one held at a ref
+    /// (`org/repo@ref` in .lex/repo.yml) at that ref, any other at the tip
+    /// of its `main` branch. Kit files always converge to the kit's version:
+    /// a local file that differs is overwritten — no backup copies, the old
+    /// bytes live in git history (`git log -p -- <file>`). `SOUL.md` is
+    /// never overwritten.
+    ///
+    /// `git lex kit-update <kit> --to <ref>` moves one kit to a tag, branch
+    /// or commit and records it in .lex/repo.yml. `--to main` follows the
+    /// main branch again.
     KitUpdate {
-        /// Accepted for old habits; every installed kit is refreshed either
-        /// way, so the kits stay in step with the base kit they build on.
+        /// The kit `--to` applies to. Without `--to` every installed kit is
+        /// refreshed whether or not one is named, so the kits stay in step
+        /// with the base kit they build on.
         kit: Option<String>,
+        /// Hold the named kit at this tag, branch or commit from now on.
+        #[arg(long, value_name = "REF")]
+        to: Option<String>,
     },
     /// Check a kit's folder before it is released, and say what would go wrong
     ///
@@ -468,7 +478,7 @@ fn run(command: Commands) -> Outcome {
             }
         }
         Commands::Nuke => cmd_nuke(),
-        Commands::KitUpdate { kit } => kit_cmds::cmd_kit_update(kit),
+        Commands::KitUpdate { kit, to } => kit_cmds::cmd_kit_update(kit, to),
         Commands::KitCheck { folder } => kit_check::cmd_kit_check(folder),
         Commands::KitAdd { kit } => kit_cmds::cmd_kit_add(kit),
         Commands::KitRemove { kit, force } => kit_cmds::cmd_kit_remove(kit, force),
