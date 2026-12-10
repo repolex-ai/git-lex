@@ -261,6 +261,81 @@ pub fn set_kit_ref(path: &std::path::Path, kit: &str, at: &str) -> std::io::Resu
     Ok(found)
 }
 
+/// The kits a kit needs, from `requires:` in the kit.yml text. `extends:`
+/// is read the same way: kits declared what they build on under that key
+/// before `requires:` existed. A value is one name, a list in brackets, or
+/// a list of `- name` lines; each name is a kit's short name or `org/repo`.
+pub fn parse_kit_requires(kit_yml: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_list = false;
+    let mut take = |value: &str| {
+        let value = value.split(" #").next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+        if !value.is_empty() && !out.iter().any(|v| v == value) {
+            out.push(value.to_string());
+        }
+    };
+    for line in kit_yml.lines() {
+        let at_margin = !line.starts_with([' ', '\t']);
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if at_margin {
+            in_list = false;
+            let Some(value) = trimmed.strip_prefix("requires:").or_else(|| trimmed.strip_prefix("extends:")) else {
+                continue;
+            };
+            let value = value.split(" #").next().unwrap_or("").trim();
+            match value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                Some(items) => items.split(',').for_each(&mut take),
+                None if value.is_empty() => in_list = true,
+                None => take(value),
+            }
+        } else if in_list {
+            if let Some(item) = trimmed.strip_prefix("- ") {
+                take(item);
+            }
+        }
+    }
+    out
+}
+
+/// The kits the kit installed at `kit_dir` needs that the repository at
+/// `root` does not list, by the name the kit gave them. A need is met by
+/// an installed kit with that short name, or that `org/repo`.
+pub fn missing_requirements(root: &std::path::Path, kit_dir: &std::path::Path) -> Vec<String> {
+    let installed: Vec<(String, String, String)> = crate::installed_kit_specs(root).iter().map(|s| resolve_kit_spec(s)).collect();
+    parse_kit_requires(&fs::read_to_string(kit_dir.join("kit.yml")).unwrap_or_default())
+        .into_iter()
+        .filter(|need| {
+            let need = crate::split_kit_ref(need).0;
+            !match need.split_once('/') {
+                Some((org, repo)) => installed.iter().any(|(o, r, _)| o == org && r == repo),
+                None => installed.iter().any(|(_, _, short)| short == need),
+            }
+        })
+        .collect()
+}
+
+/// The installed kits of the repository at `root` that need the kit with
+/// short name `short` (and repository `org/repo`), as written in repo.yml.
+pub fn kits_requiring(root: &std::path::Path, org: &str, repo: &str, short: &str) -> Vec<String> {
+    crate::installed_kit_specs(root)
+        .into_iter()
+        .filter(|spec| {
+            let (o, r, _) = resolve_kit_spec(spec);
+            if o == org && r == repo {
+                return false;
+            }
+            let text = fs::read_to_string(crate::layout::kit_dir(root, &o, &r).join("kit.yml")).unwrap_or_default();
+            parse_kit_requires(&text).iter().any(|need| {
+                let need = crate::split_kit_ref(need).0;
+                need == short || need == format!("{org}/{repo}")
+            })
+        })
+        .collect()
+}
+
 /// Kit scope as declared by `scope:` in the kit's kit.yml.
 ///
 /// - `Base`: ships system ontologies/UI for every repo. Implicit; always
@@ -1988,6 +2063,37 @@ mod tests {
         let id = keep_uncommitted_bytes(&dir, "new.md").expect("an untracked file is kept");
         assert_eq!(git(&["cat-file", "-p", &id]), "never tracked\n");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn requires_and_extends_are_read_in_every_spelling() {
+        assert_eq!(parse_kit_requires("name: copia\nextends: soul\n"), vec!["soul"]);
+        assert_eq!(parse_kit_requires("requires: [soul, \"acme/their-kit\"]  # two\n"), vec!["soul", "acme/their-kit"]);
+        assert_eq!(parse_kit_requires("requires:\n  - soul\n  - ravel # note\nscope: optional\n  - stray\n"), vec!["soul", "ravel"]);
+        assert_eq!(parse_kit_requires("requires: soul\nextends: soul\n"), vec!["soul"]);
+        assert!(parse_kit_requires("name: soul\ninit_prompts: []\n# requires: x\n").is_empty());
+    }
+
+    #[test]
+    fn needs_are_checked_against_the_kits_repo_yml_lists() {
+        let root = std::env::temp_dir().join(format!("git-lex-kit-needs-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let kit = |org: &str, repo: &str, yml: &str| {
+            let dir = root.join(".lex/kit").join(org).join(repo);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("kit.yml"), yml).unwrap();
+            dir
+        };
+        let addon = kit("acme", "git-lex-kit-addon", "name: addon\nscope: optional\nrequires: [alpha, beta]\n");
+        kit("acme", "git-lex-kit-alpha", "name: alpha\nscope: optional\n");
+        fs::write(root.join(".lex/repo.yml"), "name: x\noptional_kits:\n  - acme/git-lex-kit-alpha@v1.0.0\n  - acme/git-lex-kit-addon\n").unwrap();
+
+        // alpha is listed (with a ref); beta is not.
+        assert_eq!(missing_requirements(&root, &addon), vec!["beta"]);
+        // alpha is needed by the add-on; the add-on by nothing.
+        assert_eq!(kits_requiring(&root, "acme", "git-lex-kit-alpha", "alpha"), vec!["acme/git-lex-kit-addon"]);
+        assert!(kits_requiring(&root, "acme", "git-lex-kit-addon", "addon").is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

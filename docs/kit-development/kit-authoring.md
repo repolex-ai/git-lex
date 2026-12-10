@@ -49,17 +49,27 @@ TTL. A short name given on the command line (`git lex kit-add copia`) means
 the repo `repolex-ai/git-lex-kit-<name>`; a kit kept anywhere else is named
 as `org/repo`.
 
-**`main` is the release.** git-lex downloads a kit from GitHub at the tip of
-its `main` branch, at `init`, `kit-add` and every `kit-update`, and overwrites
-the files it ships. A push to `main` therefore reaches every repository that
-has the kit at its next `kit-update`. Develop on a branch and merge when it is
-ready. Pinning a repository to a kit release is planned but not available yet.
+A kit is installed from its GitHub repository: at its newest release (the
+highest tag of the form `v1.2.3`) when it has one, and from the tip of `main`
+when it has none. A repository that follows `main` gets every push to `main`
+at its next `kit-update`, and `kit-update` overwrites the files a kit ships.
+Develop on a branch, merge when it is ready, and tag a release when
+repositories should move to it. See [Kits](../using/kits.md) for how a
+repository holds a kit at a ref.
 
 `kit.yml` at the kit root declares the fields git-lex reads:
 
+- `name:` — the kit's short name (`soul`): lowercase letters, digits and
+  single dashes. It names the kit's folder under `.lex/ontology/` and the
+  first part of every key in its documents, whatever the repository is
+  called. A fork keeps it.
 - `scope:` — `base`, `domain`, or `optional`. Missing means `domain`.
   `kit-add` only accepts `optional`; base and domain kits install via
   `git lex init`.
+- `requires:` — the kits this kit builds on, by name: one name, or a list.
+  `kit-add` refuses the kit in a repository that lacks one of them, and
+  `kit-remove` refuses to remove a kit another installed kit requires.
+  `extends:` is read the same way.
 - `folder base:` — the repo-root folder that holds the kit's class folders
   (e.g. `Soul`). Without it, class folders land at the repo root (`Query/`,
   not `Canon/Query/`) and the folder audit is skipped. **Every kit should set
