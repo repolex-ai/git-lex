@@ -480,7 +480,7 @@ async fn stores(State(d): State<Arc<Daemon>>, headers: HeaderMap) -> Response {
         }
         rows.push(row);
     }
-    Json(serde_json::json!({ "stores": rows })).into_response()
+    Json(rows).into_response()
 }
 
 async fn health(State(d): State<Arc<Daemon>>) -> Json<serde_json::Value> {
