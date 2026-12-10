@@ -719,7 +719,8 @@ fn generate_readme_lex(
     doc.push_str(&format!("git lex create <type>    # Create a new document (types: {})\n", type_names.join(", ")));
     doc.push_str("git lex save \"message\"   # Add + commit (extracts automatically)\n");
     doc.push_str("git lex sync              # Build/update the knowledge graph\n");
-    doc.push_str("git lex query \"SPARQL...\" # Ask the knowledge graph (through gitlexd)\n");
+    doc.push_str("git lex sparql \"SPARQL...\" # Ask the knowledge graph (through gitlexd)\n");
+    doc.push_str("git lex query              # List the stored queries; run one with git lex query '<id>'\n");
     doc.push_str("```\n\n");
 
     doc.push_str("## Commands\n\n");
@@ -728,7 +729,8 @@ fn generate_readme_lex(
     doc.push_str(&format!("| `git lex create <type>` | Scaffold a new document. Valid types: {} |\n", type_names.join(", ")));
     doc.push_str("| `git lex save \"msg\"` | Stage all changes, commit, extract frontmatter |\n");
     doc.push_str("| `git lex sync` | Build/update the knowledge graph from the commit history |\n");
-    doc.push_str("| `git lex query \"...\"` | SPARQL over the synced store through gitlexd (current state and history) |\n");
+    doc.push_str("| `git lex sparql \"...\"` | SPARQL you type, over the synced store through gitlexd (current state and history) |\n");
+    doc.push_str("| `git lex query '<id>'` | Run a stored query by its id; `git lex query` alone lists them |\n");
     doc.push_str("| `git lex direct \"...\"` | SPARQL over the working tree, in memory (current files + git layer, no gitlexd) |\n\n");
 
     doc.push_str("## Writing Documents\n\n");
