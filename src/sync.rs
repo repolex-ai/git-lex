@@ -167,6 +167,9 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     let now_present = store
         .contains_named_graph(&oxigraph::model::NamedNode::new_unchecked(now_graph_iri()))
         .unwrap_or(false);
+    // Read before anything is written: which commit the store, and so the
+    // now view in it, was last synced to.
+    let previous_sync = synced_marker(&store);
 
     // The ontology graph is reloaded from the installed kit TTLs on every
     // sync: kit-update, kit-add, kit-remove and init only write the files,
@@ -189,7 +192,7 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     let walk = crate::nquad::generate_frontmatter_nquads_with(
         &root,
         &resolver_ctx,
-        crate::nquad::NowWalkOpts { write_sidecars: true, build_nquads: false },
+        crate::nquad::NowWalkOpts { write_sidecars: true, build_nquads: true },
     )?;
     let fm_errors = walk.errors;
     if fm_errors > 0 {
@@ -200,6 +203,11 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     }
     let fm_count = walk.facts;
     clock.mark("documents (walk + sidecars)");
+
+    // The now view is what the walk just read from the files.
+    let now_followed_its_copy = load_now_from_walk(&store, &root, &walk.nquads, previous_sync.as_deref(), &head_sha)?;
+    drop(walk);
+    clock.mark("now view");
 
     // ─── One-graph phase: append new commits' statement events.
     // Shares the SAME resolver context, so one-graph facts resolve
@@ -242,8 +250,6 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     // point before that, the store has no marker: the next sync finds no
     // resume point and rebuilds from the first commit.
     if full_rebuild {
-        materialize_now_view_in_batches(&store)?;
-        clock.mark("now view (full)");
         git_count = load_git2_layer(&store, Git2Load::BatchedMarkerLast, &head_sha, &root)?;
         clock.mark("git layer (full, batched)");
     }
@@ -255,20 +261,11 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     verify_onegraph(&store, (!full_rebuild).then_some(&onegraph.changed_statements))?;
     clock.mark("store check");
 
-    if !full_rebuild {
-        if now_present {
-            refresh_now_view(&store, &onegraph.changed_subjects)?;
-        } else {
-            materialize_now_view(&store)?;
-        }
-        clock.mark("now view (refresh)");
-    }
-
     // Each document's created and changed dates come from the commits that
     // touched its file, and are written into the now view after it is built
     // (goodlux, 2026-11-22). A store with no now view yet has no dates to
     // keep, so it reads the whole history like a rebuild.
-    let whole_history = full_rebuild || !now_present;
+    let whole_history = full_rebuild || !now_present || !now_followed_its_copy;
     write_document_dates(&store, &root, if whole_history { None } else { dates_from.as_deref() }, &head_sha)?;
     clock.mark("document dates");
 
@@ -734,74 +731,6 @@ fn now_graph_iri() -> &'static str {
     IRI.get_or_init(|| crate::git::graph_uri("now"))
 }
 
-/// The now view restricted to some subjects: exactly what
-/// `materialize_now_view` would copy for them. That query filters per
-/// subject (no SpoEvent subjects, no rdf:reifies), so the view for every
-/// subject the walk did not change is already right, and each changed
-/// subject's facts are replaced with its current base-layer facts.
-fn refresh_now_view(store: &Store, subjects: &std::collections::HashSet<String>) -> Outcome {
-    use oxigraph::model::{GraphNameRef, NamedNodeRef, NamedOrBlankNodeRef, Quad};
-    // A stale now view silently lies to every downstream consumer.
-    let fail = |e: String| Failure::new(format!("ERROR: now-view refresh failed: {e}"));
-    let now = NamedNodeRef::new_unchecked(now_graph_iri());
-    let one = NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri());
-    let rdf_type = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
-    let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
-    let spo_event = NamedNodeRef::new_unchecked("https://repolex.ai/ontology/git-lex/SpoEvent");
-    for term in subjects {
-        let iri = term.trim_start_matches('<').trim_end_matches('>');
-        let Ok(subject) = NamedNodeRef::new(iri) else {
-            return Err(fail(format!("changed subject is not an IRI: {term}")));
-        };
-        let subject_ref = NamedOrBlankNodeRef::from(subject);
-        let stale: Vec<Quad> = store
-            .quads_for_pattern(Some(subject_ref), None, None, Some(GraphNameRef::from(now)))
-            .collect::<Result<_, _>>()
-            .map_err(|e| fail(e.to_string()))?;
-        for q in &stale {
-            store.remove(q).map_err(|e| fail(e.to_string()))?;
-        }
-        // The dates git gave this document are not in the history graph, so
-        // the copy below would lose them. They are put back when the
-        // document still exists and its own file states no such date.
-        let kept_dates: Vec<&Quad> = stale
-            .iter()
-            .filter(|q| DOCUMENT_DATE_PREDICATES.contains(&q.predicate.as_str()))
-            .collect();
-        let is_event = store
-            .contains(oxigraph::model::QuadRef::new(subject_ref, rdf_type, spo_event, one))
-            .map_err(|e| fail(e.to_string()))?;
-        if is_event {
-            continue;
-        }
-        let current: Vec<Quad> = store
-            .quads_for_pattern(Some(subject_ref), None, None, Some(GraphNameRef::from(one)))
-            .collect::<Result<_, _>>()
-            .map_err(|e| fail(e.to_string()))?;
-        for q in current {
-            if q.predicate.as_ref() == reifies {
-                continue;
-            }
-            let copy = Quad::new(q.subject, q.predicate, q.object, now);
-            store.insert(&copy).map_err(|e| fail(e.to_string()))?;
-        }
-        let still_exists = store
-            .quads_for_pattern(Some(subject_ref), None, None, Some(GraphNameRef::from(now)))
-            .next()
-            .is_some();
-        for q in kept_dates {
-            let stated = store
-                .quads_for_pattern(Some(subject_ref), Some(q.predicate.as_ref()), None, Some(GraphNameRef::from(now)))
-                .next()
-                .is_some();
-            if still_exists && !stated {
-                store.insert(q).map_err(|e| fail(e.to_string()))?;
-            }
-        }
-    }
-    Ok(())
-}
-
 const CREATED_DATE: &str = "https://repolex.ai/ontology/git-lex/createdDate";
 const UPDATED_DATE: &str = "https://repolex.ai/ontology/git-lex/updatedDate";
 const DOCUMENT_DATE_PREDICATES: [&str; 2] = [CREATED_DATE, UPDATED_DATE];
@@ -1061,11 +990,24 @@ fn diffed_git_graph_iris() -> [String; 4] {
 /// and gained nothing: never two ordinals for one commit, and the next sync
 /// computes the same difference again.
 fn load_git2_diffed(store: &Store, git_nq: &str, previous: Option<&str>) -> Result<(), String> {
+    load_diffed(store, git_nq, previous, &diffed_git_graph_iris(), &[]).map(|_| ())
+}
+
+/// The diffed load itself, for any set of graphs. A quad whose predicate is
+/// in `kept` and that the text does not state is left in the store: it was
+/// put there by something other than the text. Returns the quads removed.
+fn load_diffed(
+    store: &Store,
+    git_nq: &str,
+    previous: Option<&str>,
+    graphs: &[String],
+    kept: &[&str],
+) -> Result<Vec<oxigraph::model::Quad>, String> {
     use oxigraph::io::RdfParser;
     use oxigraph::model::{NamedNodeRef, Quad};
     use std::collections::HashSet;
 
-    let diffed: Vec<String> = diffed_git_graph_iris().iter().map(|g| format!("<{g}>")).collect();
+    let diffed: Vec<String> = graphs.iter().map(|g| format!("<{g}>")).collect();
     // Every line the producer writes ends in its graph: `... <graph> .`
     let is_diffed = |line: &str| -> bool {
         line.trim_end()
@@ -1098,9 +1040,13 @@ fn load_git2_diffed(store: &Store, git_nq: &str, previous: Option<&str>) -> Resu
 
     let stale: Vec<Quad> = match previous {
         Some(prev) => {
+            // A line may be written more than once (the document walk
+            // repeats a link stated twice), so the previous text is taken
+            // as a set: a repeat must not read as gone.
+            let previous_lines: HashSet<String> = quad_lines(prev).into_iter().filter(|l| is_diffed(l)).collect();
             let mut stale_text = String::new();
-            for line in quad_lines(prev) {
-                if is_diffed(&line) && !wanted_lines.remove(&line) {
+            for line in previous_lines {
+                if !wanted_lines.remove(&line) {
                     stale_text.push_str(&line);
                     stale_text.push('\n');
                 }
@@ -1119,11 +1065,11 @@ fn load_git2_diffed(store: &Store, git_nq: &str, previous: Option<&str>) -> Resu
             }
             let mut wanted: HashSet<Quad> = parse(&wanted_text)?.into_iter().collect();
             let mut stale = Vec::new();
-            for g in diffed_git_graph_iris() {
-                let graph = NamedNodeRef::new_unchecked(&g);
+            for g in graphs {
+                let graph = NamedNodeRef::new_unchecked(g);
                 for q in store.quads_for_pattern(None, None, None, Some(graph.into())) {
                     let q = q.map_err(|e| e.to_string())?;
-                    if !wanted.remove(&q) {
+                    if !wanted.remove(&q) && !kept.contains(&q.predicate.as_str()) {
                         stale.push(q);
                     }
                 }
@@ -1144,7 +1090,67 @@ fn load_git2_diffed(store: &Store, git_nq: &str, previous: Option<&str>) -> Resu
     }
     store
         .load_from_reader(RdfFormat::NQuads, Cursor::new(fresh.as_bytes()))
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(stale)
+}
+
+/// The first line of the now view copy: which commit the store was synced
+/// to when it was written.
+const NOW_COPY_HEAD: &str = "# git-lex now view at ";
+
+/// Make the now view exactly what the working-tree walk produced, writing
+/// only what differs from last time. `previous_sync` is the commit the
+/// store says it is synced to; the copy of the last text beside the store
+/// is trusted only when it was written for that commit, and otherwise the
+/// view is read back from the store and compared.
+///
+/// The documents' dates are not in the walk's text: they come from git and
+/// are written after this ([`write_document_dates`]). They are left alone
+/// here, and removed only for a subject that has nothing else left.
+///
+/// Returns whether the copy was trusted. When it was not, the view may hold
+/// subjects it did not hold before, and the caller reads every commit for
+/// their dates.
+fn load_now_from_walk(
+    store: &Store,
+    root: &std::path::Path,
+    now_nq: &str,
+    previous_sync: Option<&str>,
+    head_sha: &str,
+) -> Outcome<bool> {
+    use oxigraph::model::{GraphNameRef, NamedNodeRef, Quad};
+    let fail = |e: String| Failure::new(format!("ERROR: the now view failed to load: {e}"));
+    let copy_path = crate::layout::now_copy(root);
+    let previous = std::fs::read_to_string(&copy_path).ok().filter(|text| {
+        let head = text.lines().next().and_then(|l| l.strip_prefix(NOW_COPY_HEAD));
+        head.is_some() && head == previous_sync
+    });
+    // Gone before the store changes: a sync killed part-way leaves no copy,
+    // and the next one compares against the store itself.
+    let _ = std::fs::remove_file(&copy_path);
+
+    let removed = load_diffed(store, now_nq, previous.as_deref(), &[now_graph_iri().to_string()], &DOCUMENT_DATE_PREDICATES)
+        .map_err(fail)?;
+
+    let now = GraphNameRef::from(NamedNodeRef::new_unchecked(now_graph_iri()));
+    let mut seen = std::collections::HashSet::new();
+    for q in &removed {
+        if !seen.insert(q.subject.clone()) {
+            continue;
+        }
+        let left: Vec<Quad> = store
+            .quads_for_pattern(Some(q.subject.as_ref()), None, None, Some(now))
+            .collect::<Result<_, _>>()
+            .map_err(|e| fail(e.to_string()))?;
+        if left.iter().all(|q| DOCUMENT_DATE_PREDICATES.contains(&q.predicate.as_str())) {
+            for q in &left {
+                store.remove(q).map_err(|e| fail(e.to_string()))?;
+            }
+        }
+    }
+    // A failed write only costs the next sync the slower comparison.
+    let _ = std::fs::write(&copy_path, format!("{NOW_COPY_HEAD}{head_sha}\n{now_nq}"));
+    Ok(previous.is_some())
 }
 
 /// The first line of the git layer copy: which commit it was generated at.
@@ -1277,76 +1283,6 @@ impl crate::git2_nquads::NqSink for MarkerLastLoader<'_> {
     }
 }
 
-/// [`materialize_now_view`] for a full rebuild: the same copy, a bounded
-/// number of quads per store transaction (the single SPARQL update holds
-/// the whole view in one transaction — memory that grows with the repo).
-/// Same selection, stated the way `refresh_now_view` states it: every
-/// base-layer quad of the one graph — not an SpoEvent's, not `rdf:reifies`.
-/// Not all-or-nothing, so only a full rebuild may use it: there the sync
-/// marker is still unwritten, and a partial view is never read as finished.
-fn materialize_now_view_in_batches(store: &Store) -> Outcome {
-    // A stale now view silently lies to every downstream consumer (Syrinx,
-    // viz, agents) — fail the sync.
-    now_view_in_batches(store, spo_events::REBUILD_BATCH_QUADS)
-        .map_err(|e| Failure::new(format!("ERROR: now-view materialization failed: {e}")))
-}
-
-fn now_view_in_batches(store: &Store, batch_quads: usize) -> Result<(), String> {
-    use oxigraph::model::{GraphNameRef, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, QuadRef};
-    let now = NamedNode::new_unchecked(now_graph_iri());
-    let one = NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri());
-    let rdf_type = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
-    let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
-    let spo_event = NamedNodeRef::new_unchecked("https://repolex.ai/ontology/git-lex/SpoEvent");
-
-    // DROP SILENT GRAPH, bounded: empty it, then drop its registration
-    // (the first copied quad registers it again).
-    spo_events::clear_graph_in_batches(store, &now, batch_quads)?;
-    store.remove_named_graph(&now).map_err(|e| e.to_string())?;
-
-    let mut batch: Vec<Quad> = Vec::new();
-    // The one graph is read in subject order, so one remembered answer
-    // covers each subject's whole run of quads.
-    let mut last_subject: Option<(NamedOrBlankNode, bool)> = None;
-    for quad in store.quads_for_pattern(None, None, None, Some(GraphNameRef::from(one))) {
-        let quad = quad.map_err(|e| e.to_string())?;
-        if quad.predicate.as_ref() == reifies {
-            continue;
-        }
-        let is_event = match &last_subject {
-            Some((subject, is_event)) if *subject == quad.subject => *is_event,
-            _ => {
-                let is_event = store
-                    .contains(QuadRef::new(quad.subject.as_ref(), rdf_type, spo_event, one))
-                    .map_err(|e| e.to_string())?;
-                last_subject = Some((quad.subject.clone(), is_event));
-                is_event
-            }
-        };
-        if is_event {
-            continue;
-        }
-        batch.push(Quad::new(quad.subject, quad.predicate, quad.object, now.clone()));
-        if batch.len() >= batch_quads.max(1) {
-            store.extend(batch.drain(..)).map_err(|e| e.to_string())?;
-        }
-    }
-    store.extend(batch).map_err(|e| e.to_string())
-}
-
-fn materialize_now_view(store: &Store) -> Outcome {
-    let update = "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>              PREFIX gl: <https://repolex.ai/ontology/git-lex/>              DROP SILENT GRAPH <https://repolex.ai/git-lex/NamedGraph/now> ;              INSERT { GRAPH <https://repolex.ai/git-lex/NamedGraph/now> { ?s ?p ?o } }              WHERE { GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?s ?p ?o .                        FILTER NOT EXISTS { ?s a gl:SpoEvent }                        FILTER(?p != rdf:reifies) } }";
-    let u = oxigraph::sparql::SparqlEvaluator::new()
-        .parse_update(&crate::git::scoped(update))
-        .map_err(|e| Failure::new(format!("ERROR: now-view update did not parse (binary bug): {e}")))?;
-    // A stale now view silently lies to every downstream consumer (Syrinx,
-    // viz, agents) — fail the sync.
-    u.on_store(store)
-        .execute()
-        .map_err(|e| Failure::new(format!("ERROR: now-view materialization failed: {e}")))
-}
-
-
 /// How many facts the HISTORY says are true right now — the derived half of
 /// the state-parity check, compared against `base_count` (what the base layer
 /// actually holds). A disagreement means the store is corrupt.
@@ -1399,7 +1335,6 @@ SELECT (COUNT(*) AS ?n) WHERE { \
 
 /// What the one-graph walk did, for the now-view step after it.
 struct OnegraphPhase {
-    changed_subjects: std::collections::HashSet<String>,
     /// Statements this append asserted or retracted (empty on a rebuild).
     changed_statements: std::collections::HashSet<String>,
 }
@@ -1491,7 +1426,6 @@ fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<
                 );
             }
 
-    let mut changed_subjects = std::collections::HashSet::new();
     let mut changed_statements = std::collections::HashSet::new();
     if !shas.is_empty() {
         let commits = match spo_events::collect_commits_from_shas(&shas, horizon_start.as_deref()) {
@@ -1538,12 +1472,11 @@ fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<
             outcome.events_seen,
             outcome.events_emitted
         );
-        changed_subjects = outcome.changed_subjects;
         changed_statements = outcome.changed_statements;
     } else {
         println!("One graph: up to date.");
     }
-    Ok(OnegraphPhase { changed_subjects, changed_statements })
+    Ok(OnegraphPhase { changed_statements })
 }
 
 /// Type the one graph for discovery, then prove the store coherent — every
@@ -2802,52 +2735,85 @@ mod batched_rebuild_tests {
         assert!(!fast_path_hit(&store, nowhere, "ccc"));
     }
 
-    /// Base facts, events about them, and an event whose statement has left
-    /// the base layer.
-    fn one_graph_fixture() -> String {
-        let mut nq = String::new();
-        for i in 0..7 {
-            let s = format!("<https://repolex.ai/soul/Note/n{i}>");
-            nq.push_str(&format!("{s} <{RDF}type> <https://repolex.ai/ontology/soul/Note> <{LH}> .\n"));
-            nq.push_str(&format!("{s} <{GL}title> \"note {i}\" <{LH}> .\n"));
-            let e = format!("<https://repolex.ai/git-lex/SpoEvent/e{i}>");
-            nq.push_str(&format!("{e} <{RDF}type> <{GL}SpoEvent> <{LH}> .\n"));
-            nq.push_str(&format!("{e} <{RDF}reifies> <<( {s} <{GL}title> \"note {i}\" )>> <{LH}> .\n"));
-            nq.push_str(&format!("{e} <{GL}assertedIn> <https://repolex.ai/git-lex/git2/Commit/aaa> <{LH}> .\n"));
-        }
-        nq.push_str(&format!("<https://e/elsewhere> <{GL}title> \"not the one graph\" <{CG}> .\n"));
-        nq
+    /// A scratch repo root with the folder the now view's copy lives in.
+    fn now_root(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("glx-now-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(crate::layout::now_copy(&root).parent().unwrap()).unwrap();
+        root
     }
 
+    fn now_line(s: &str, p: &str, o: &str) -> String {
+        format!("<https://repolex.ai/soul/Note/{s}> <{GL}{p}> \"{o}\" <{}> .\n", now_graph_iri())
+    }
+
+    fn now_quads(store: &Store) -> Vec<String> {
+        quads(store).into_iter().filter(|q| q.contains(now_graph_iri())).collect()
+    }
+
+    /// Whatever the store held and whether or not the copy is trusted, the
+    /// now view ends as the walk's text, plus the dates of what is still
+    /// there.
     #[test]
-    fn the_batched_now_view_is_the_now_view() {
-        let build = |stale_now: bool| {
-            let store = Store::new().unwrap();
-            store.load_from_reader(RdfFormat::NQuads, Cursor::new(one_graph_fixture().as_bytes())).unwrap();
-            if stale_now {
-                let stale: String = ["gone", "gone2", "gone3"]
-                    .iter()
-                    .map(|s| format!("<https://e/{s}> <{GL}title> \"stale\" <{}> .\n", now_graph_iri()))
-                    .collect();
-                store.load_from_reader(RdfFormat::NQuads, Cursor::new(stale.as_bytes())).unwrap();
-            }
-            store
-        };
-        let whole = build(true);
-        materialize_now_view(&whole).unwrap();
-        let expected = quads(&whole);
-        assert_eq!(expected.iter().filter(|q| q.ends_with(&format!("<{}>", now_graph_iri()))).count(), 14);
+    fn the_now_view_becomes_the_walks_text_and_keeps_its_dates() {
+        let root = now_root("dates");
+        let store = Store::new().unwrap();
+        let first = now_line("a", "title", "A") + &now_line("b", "title", "B") + &now_line("c", "title", "C");
+        load_now_from_walk(&store, &root, &first, None, "aaa").unwrap();
+        write_synced_to(&store, "aaa").unwrap();
+        assert_eq!(now_quads(&store).len(), 3);
 
-        for batch_quads in [1, 3, 1000] {
-            let store = build(true);
-            now_view_in_batches(&store, batch_quads).unwrap();
-            assert_eq!(quads(&store), expected, "batch of {batch_quads}");
+        // Dates as write_document_dates leaves them: in the store, not in the text.
+        let dates = now_line("a", "createdDate", "d1") + &now_line("b", "createdDate", "d2") + &now_line("b", "updatedDate", "d3");
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(dates.as_bytes())).unwrap();
+
+        // a changes, b is gone, c stays, d is new.
+        // A line the walk writes twice is one statement, before and after.
+        let first = first.clone() + &now_line("c", "title", "C");
+        let second = now_line("a", "title", "A2") + &now_line("c", "title", "C") + &now_line("c", "title", "C") + &now_line("d", "title", "D");
+        let expect = {
+            let mut e: Vec<String> = (second.clone() + &now_line("a", "createdDate", "d1"))
+                .lines()
+                .map(|l| l.trim_end_matches(" .").to_string())
+                .collect();
+            e.sort();
+            e.dedup();
+            e
+        };
+        for trusted_copy in [true, false] {
+            let s = Store::new().unwrap();
+            for q in store.iter() {
+                s.insert(&q.unwrap()).unwrap();
+            }
+            if trusted_copy {
+                std::fs::write(crate::layout::now_copy(&root), format!("{NOW_COPY_HEAD}aaa\n{first}")).unwrap();
+            } else {
+                let _ = std::fs::remove_file(crate::layout::now_copy(&root));
+            }
+            load_now_from_walk(&s, &root, &second, Some("aaa"), "bbb").unwrap();
+            assert_eq!(now_quads(&s), expect, "trusted copy: {trusted_copy}");
         }
-        // No now view to drop first: same answer.
-        let store = build(false);
-        now_view_in_batches(&store, 2).unwrap();
-        assert_eq!(quads(&store), expected);
+        let _ = std::fs::remove_dir_all(&root);
     }
+
+    /// A copy written for another commit than the store is synced to says
+    /// nothing about what the store holds, and is not used.
+    #[test]
+    fn a_now_copy_for_another_commit_is_not_trusted() {
+        let root = now_root("copy");
+        let store = Store::new().unwrap();
+        let held = now_line("a", "title", "A") + &now_line("b", "title", "B");
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(held.as_bytes())).unwrap();
+        // The copy claims the store holds only `a`: trusted, `b` would stay.
+        std::fs::write(crate::layout::now_copy(&root), format!("{NOW_COPY_HEAD}zzz\n{}", now_line("a", "title", "A"))).unwrap();
+        let text = now_line("a", "title", "A");
+        load_now_from_walk(&store, &root, &text, Some("aaa"), "bbb").unwrap();
+        assert_eq!(now_quads(&store).len(), 1);
+        let copy = std::fs::read_to_string(crate::layout::now_copy(&root)).unwrap();
+        assert!(copy.starts_with(&format!("{NOW_COPY_HEAD}bbb\n")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
 }
 
 #[cfg(test)]
