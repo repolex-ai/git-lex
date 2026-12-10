@@ -271,10 +271,30 @@ fn parse_kit_shapes(kit: &str) -> std::sync::Arc<ShapeFile> {
 /// repo. Split out so the memo above fingerprints exactly the file
 /// [`read_kit_shapes`] will open.
 fn kit_shapes_path(kit: &str) -> Option<PathBuf> {
+    use std::sync::{Mutex, OnceLock};
+    // Which kits are installed is read from repo.yml, and this is asked
+    // once or more for every document of a walk. The answer is kept for as
+    // long as repo.yml's size and modification time stay what they were, so
+    // a kit added or removed in this process is still seen.
+    type Stamp = Option<(u64, Option<std::time::SystemTime>)>;
+    type Memo = HashMap<(PathBuf, String), (Stamp, Option<PathBuf>)>;
+    static MEMO: OnceLock<Mutex<Memo>> = OnceLock::new();
+
     let root = find_git_root()?;
-    let dir = crate::installed_kit_ontology_dir(&root, kit)?;
-    let name = dir.file_name()?.to_string_lossy().to_string();
-    Some(dir.join(format!("{}-shapes.ttl", name)))
+    let stamp: Stamp = fs::metadata(crate::layout::repo_yml(&root)).ok().map(|m| (m.len(), m.modified().ok()));
+    let key = (root, kit.to_string());
+    let memo = MEMO.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some((kept, path)) = memo.lock().unwrap_or_else(|e| e.into_inner()).get(&key)
+        && *kept == stamp
+    {
+        return path.clone();
+    }
+    let path = crate::installed_kit_ontology_dir(&key.0, kit).and_then(|dir| {
+        let name = dir.file_name()?.to_string_lossy().to_string();
+        Some(dir.join(format!("{}-shapes.ttl", name)))
+    });
+    memo.lock().unwrap_or_else(|e| e.into_inner()).insert(key, (stamp, path.clone()));
+    path
 }
 
 // ─── Public API (runtime reads) ──────────────────────────────
