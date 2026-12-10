@@ -572,6 +572,43 @@ fn write_synced_to(store: &Store, head_sha: &str) -> Result<(), String> {
     store.insert(&quad).map(|_| ()).map_err(|e| format!("cannot write the synced-to statement: {e}"))
 }
 
+/// Build the history graph, or bring it up to HEAD, in a store of its own
+/// at `dir`. It holds that one graph and the commit it reaches; the store
+/// queries are answered from is not touched. Returns the commit reached.
+pub fn build_history_into(dir: &std::path::Path) -> Outcome<String> {
+    let root = require_git_root()?;
+    crate::require_lex_repo(&root)?;
+    gate_default_branch(&root)?;
+    crate::git::ensure_genesis_recorded();
+    let head_sha = Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(&root)
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| Failure::new("ERROR: no commits yet, so there is no history to build"))?;
+
+    std::fs::create_dir_all(dir)
+        .map_err(|e| Failure::new(format!("fatal: cannot create {}: {e}", dir.display())))?;
+    let store = Store::open(dir)
+        .map_err(|e| Failure::new(format!("fatal: cannot open the history store at {}: {e}", dir.display())))?;
+    let reached = synced_to_statement(&store);
+    if reached.as_deref() == Some(head_sha.as_str()) {
+        return Ok(head_sha);
+    }
+    let resume = validated_resume(&root, reached, &head_sha);
+    // Unsynced while it is written: a build that stops part-way starts over.
+    let failed = |e: String| Failure::new(format!("ERROR: {e}"));
+    forget_synced_to(&store).map_err(failed)?;
+    let ctx = crate::nquad::ResolverContext::build(&root);
+    sync_onegraph_walk(&store, &root, resume, &ctx, &head_sha)?;
+    write_synced_to(&store, &head_sha).map_err(failed)?;
+    store.flush().map_err(|e| failed(format!("cannot write the history store: {e}")))?;
+    Ok(head_sha)
+}
+
 fn resume_point(store: &Store, root: &std::path::Path, head_sha: &str) -> Option<String> {
     // ─── Rewind check FIRST (#107): if the one graph witnessed commits
     // that are no longer on the default branch's line, no resume point is

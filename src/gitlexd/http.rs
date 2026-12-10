@@ -448,6 +448,74 @@ async fn paths(State(d): State<Arc<Daemon>>, AxPath(store): AxPath<(String, Stri
     }
 }
 
+/// A link-birthday build per repository folder: running, or how the last
+/// one failed. A failure is told once and then forgotten, so the next ask
+/// tries again.
+enum Birthdays {
+    Building,
+    Failed(String),
+}
+
+static BIRTHDAYS: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, Birthdays>>> =
+    std::sync::Mutex::new(None);
+
+/// `GET /git-lex/{org}/{store}/link-birthdays`: every link between two
+/// things the repository has held, with the ordinal of the commit it first
+/// appeared in. It is read from the history graph, which is built the first
+/// time this is asked and brought up to date after that; while that runs
+/// the answer is `202 {"building": true}`.
+async fn link_birthdays(State(d): State<Arc<Daemon>>, AxPath(store): AxPath<(String, String)>) -> Response {
+    let soul = match find(&d, &store.0, &store.1) {
+        Ok(s) => s,
+        Err(r) => return *r,
+    };
+    let head = match synced_commit(&soul) {
+        Ok(h) => h,
+        Err(r) => return *r,
+    };
+    if let Some(links) = crate::history_graph::kept_link_birthdays(&soul.path, &head) {
+        return at_commit(&head, Json(links));
+    }
+    let path = soul.path.clone();
+    {
+        let mut all = BIRTHDAYS.lock().unwrap();
+        let all = all.get_or_insert_with(Default::default);
+        match all.remove(&path) {
+            Some(Birthdays::Failed(why)) => return err(StatusCode::INTERNAL_SERVER_ERROR, why),
+            Some(Birthdays::Building) => {
+                all.insert(path, Birthdays::Building);
+                return at_commit(&head, (StatusCode::ACCEPTED, Json(serde_json::json!({ "building": true }))));
+            }
+            None => {
+                all.insert(path.clone(), Birthdays::Building);
+            }
+        }
+    }
+    tokio::task::spawn_blocking(move || {
+        let out = std::env::current_exe()
+            .and_then(|exe| std::process::Command::new(exe).arg("link-birthdays").arg(&path).current_dir(&path).output());
+        let failed = match out {
+            Ok(o) if o.status.success() => None,
+            Ok(o) => Some(
+                String::from_utf8_lossy(&o.stderr)
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("the history build exited with {}", o.status)),
+            ),
+            Err(e) => Some(format!("could not start the history build: {e}")),
+        };
+        let mut all = BIRTHDAYS.lock().unwrap();
+        let all = all.get_or_insert_with(Default::default);
+        match failed {
+            Some(why) => all.insert(path, Birthdays::Failed(why)),
+            None => all.remove(&path),
+        };
+    });
+    at_commit(&head, (StatusCode::ACCEPTED, Json(serde_json::json!({ "building": true }))))
+}
+
 pub fn router(d: Arc<Daemon>) -> Router {
     Router::new()
         .route("/git-lex/{squad}/{username}/sparql", get(sparql_get).post(sparql_post))
@@ -456,6 +524,7 @@ pub fn router(d: Arc<Daemon>) -> Router {
         .route("/git-lex/{squad}/{username}/sync", post(sync))
         .route("/git-lex/{squad}/{username}/commits", get(commits))
         .route("/git-lex/{squad}/{username}/paths", get(paths))
+        .route("/git-lex/{squad}/{username}/link-birthdays", get(link_birthdays))
         .route("/git-lex/{squad}/{username}", delete(forget))
         .route("/git-lex/stores", get(stores))
         .route("/git-lex/health", get(health))

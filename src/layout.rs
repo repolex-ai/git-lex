@@ -101,6 +101,18 @@ pub fn now_copy(root: &Path) -> PathBuf {
     ignore_dir(root).join("now.nq")
 }
 
+/// `.lex/_ignore/history/` — the history graph's own store, built only when
+/// it is asked for.
+pub fn history_store_dir(root: &Path) -> PathBuf {
+    ignore_dir(root).join("history")
+}
+
+/// `.lex/_ignore/link-birthdays.json` — the last answer read out of the
+/// history graph, with the commit it was read at.
+pub fn link_birthdays(root: &Path) -> PathBuf {
+    ignore_dir(root).join("link-birthdays.json")
+}
+
 /// `.lex/_ignore/oxigraph.next/` — the copy of the store a gitlexd sync
 /// writes, swapped in when the sync succeeds (#46).
 pub fn store_next_dir(root: &Path) -> PathBuf {

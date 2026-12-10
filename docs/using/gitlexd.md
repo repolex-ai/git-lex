@@ -77,6 +77,7 @@ them is listed but cannot be addressed until it has both.
 | `POST /git-lex/<squad>/<username>/sync` | Ask for a sync. Returns `202` at once; with `?wait=1` returns when the sync is done, with the store's state. |
 | `GET /git-lex/<squad>/<username>/commits` | The commits of the default branch up to the synced one, oldest first, read from git: `[{"id": "<sha>", "ord": 1, "when": "<author date with its offset>"}]`. `ord` counts from the first commit. |
 | `GET /git-lex/<squad>/<username>/paths` | Every file at the synced commit, read from git: `[{"path": "Notes/x.md", "born": 12, "commits": 3}]`. `born` is the `ord` of the first commit that touched the path and `commits` how many did. Renames are not followed: a moved file is born at its new path. |
+| `GET /git-lex/<squad>/<username>/link-birthdays` | Every link between two things the repository has held, with the `ord` of the commit it first appeared in: `[{"from": "<iri>", "predicate": "<iri>", "target": "<iri>", "born": 12}]`. Read from the history graph, which gitlexd builds the first time this is asked; until it is ready the answer is `202 {"building": true}`, so ask again. |
 | `DELETE /git-lex/<squad>/<username>` | Drop the store: close it and stop watching the repository. `git lex nuke` sends this before deleting `.lex/`. A store whose `.lex/` vanishes by any other hand is dropped by the watcher on its own. |
 | `GET /git-lex/stores` | Every store gitlexd holds: `squad`, `username`, `base` (the address everything in the store starts with), `folder`, `as_of`, and its sync state and errors. |
 | `GET /git-lex/health` | gitlexd is up; uptime, pid, number of stores. |
@@ -88,7 +89,7 @@ curl -X POST http://127.0.0.1:7880/git-lex/7r1pl3f0rc3/w4r3z/sparql \
   --data "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
 ```
 
-`commits` and `paths` carry the commit they were read at in the
+`commits`, `paths` and `link-birthdays` carry the commit they were read at in the
 `X-Git-Lex-Head` header, and answer `409` for a store that has never been
 synced.
 
