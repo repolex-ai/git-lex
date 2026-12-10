@@ -54,6 +54,14 @@ fn check(cwd: &Path, expected: &Path) {
 
 #[test]
 fn effective_hooks_follow_git_topology_and_commit_cwd() {
+    // A hooks path set in the developer's own git config would be honoured
+    // and send every hook somewhere this test does not look.
+    // SAFETY: this binary's other tests are pure string tests and read no
+    // environment.
+    unsafe {
+        std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+    }
     let original = std::env::current_dir().unwrap();
     let base = std::env::temp_dir().join(format!("glx-hooks-paths-{}", std::process::id()));
     fs::create_dir_all(&base).unwrap();
