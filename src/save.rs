@@ -1142,7 +1142,8 @@ fn summarize_extract(
 ///
 /// What a file's summary is depends on the installed ontology and on this
 /// build, so the whole record is dropped when either changes (`rules`).
-/// The file is machine-local and safe to delete.
+/// The file is machine-local and safe to delete, and `GIT_LEX_FULL_WALK=1`
+/// ignores it for one run.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 struct ExtractChecks {
     rules: String,
@@ -1154,10 +1155,16 @@ struct ExtractChecks {
 }
 
 impl ExtractChecks {
-    fn load(root: &std::path::Path) -> ExtractChecks {
+    /// The record for `root`, if it was kept under `rules`; otherwise an
+    /// empty one. `GIT_LEX_FULL_WALK=1`, which makes the walk read every
+    /// document, makes this read every extract file too.
+    fn load(root: &std::path::Path, rules: String) -> ExtractChecks {
         let at = git_lex::layout::ignore_dir(root).join("extract-checks.json");
-        let rules = git_lex::walkcache::context_hash(root);
-        let kept: Option<ExtractChecks> = std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok());
+        let kept: Option<ExtractChecks> = if std::env::var_os("GIT_LEX_FULL_WALK").is_some() {
+            None
+        } else {
+            std::fs::read_to_string(&at).ok().and_then(|t| serde_json::from_str(&t).ok())
+        };
         match kept {
             Some(k) if k.rules == rules => ExtractChecks { at, ..k },
             _ => ExtractChecks { rules, at, ..Default::default() },
@@ -1237,6 +1244,11 @@ pub(crate) fn cmd_extract() -> Outcome {
     // the identity gate below.
     let walk_opts = nquad::NowWalkOpts { write_sidecars: true, build_nquads: false };
     let ctx_root = git_lex::find_git_root();
+    // What the kept extract checks are valid for, taken before the ontology
+    // is read for this run: if the ontology changes while the run is under
+    // way, what this run keeps is filed under the old value and dropped by
+    // the next.
+    let check_rules = ctx_root.as_deref().map(git_lex::walkcache::context_hash);
     let (extraction_errors, extract_ctx) = match &ctx_root {
         Some(root) => {
             let ctx = nquad::ResolverContext::build(root);
@@ -1263,7 +1275,7 @@ pub(crate) fn cmd_extract() -> Outcome {
     // the folder gives them.
     let mut summaries: Vec<(String, ExtractSummary)> = Vec::new();
     if let Some(root) = &ctx_root {
-        let mut checks = ExtractChecks::load(root);
+        let mut checks = ExtractChecks::load(root, check_rules.clone().unwrap_or_default());
         let mut foldered: std::collections::HashMap<String, bool> = std::collections::HashMap::new();
         let mut stack = vec![git_lex::layout::extract_dir(root)];
         while let Some(dir) = stack.pop() {
@@ -1289,7 +1301,18 @@ pub(crate) fn cmd_extract() -> Outcome {
                     continue;
                 }
                 let stamp = git_lex::walkcache::settled_stamp(stamp);
-                let content = std::fs::read_to_string(&path).unwrap_or_default();
+                // An extract file that cannot be read cannot be checked, and
+                // is never kept as passed: read as empty it would pass, and
+                // its document would then stand for nothing in the checks
+                // below on every later save.
+                let content = match std::fs::read_to_string(&path) {
+                    Ok(content) => content,
+                    Err(e) => {
+                        eprintln!("sidecar gate: {rel}: cannot be read ({e})");
+                        gate_errors += 1;
+                        continue;
+                    }
+                };
                 // The format check: nothing is committed that the history
                 // build cannot later read.
                 let errors = spo_events::validate_sidecar_v1(&content);
