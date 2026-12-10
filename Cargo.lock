@@ -953,6 +953,7 @@ dependencies = [
  "ssh-key",
  "tessera",
  "tokio",
+ "toml",
  "tower",
  "tree-sitter",
  "tree-sitter-md",
