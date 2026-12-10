@@ -1194,6 +1194,11 @@ pub struct ScaffoldInstallReport {
     pub installed: usize,
     pub skipped: usize,
     pub updated: Vec<String>,
+    /// Overwritten files whose local bytes were not in the last commit
+    /// (edited and not saved, or never tracked), each with the id of the
+    /// git object those bytes were stored as first. Git history holds no
+    /// copy of such a file, so this id is the only way back to it.
+    pub kept_aside: Vec<(String, String)>,
     /// `<file>.bak` copies swept from beside kit-owned paths. Convergence
     /// writes no backup (per goodlux: these are tracked files in a git
     /// repo — git history IS the backup), so any found is residue.
@@ -1345,13 +1350,31 @@ fn is_never_overwrite(dest: &Path) -> bool {
     dest.file_name().map(|n| n == "SOUL.md").unwrap_or(false)
 }
 
+/// Store the bytes of `rel` as a git object when the last commit does not
+/// hold them, and return the object's id. `None` when the commit has those
+/// exact bytes (nothing would be lost) or when git cannot store them.
+fn keep_uncommitted_bytes(repo_root: &Path, rel: &str) -> Option<String> {
+    let git = |args: &[&str]| -> Option<String> {
+        let out = Command::new("git").args(args).current_dir(repo_root).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    // `--no-filters` on both sides: the bytes on disk, compared with the
+    // bytes on disk that would hash to what the commit holds.
+    let on_disk = git(&["hash-object", "--no-filters", "--", rel])?;
+    if git(&["rev-parse", "--verify", "--quiet", &format!("HEAD:{rel}")]).as_deref() == Some(on_disk.as_str()) {
+        return None;
+    }
+    git(&["hash-object", "-w", "--no-filters", "--", rel])
+}
+
 /// Install a kit's files into the repo, safe for `kit-update` against a live
 /// repo:
 ///   - Missing files: copied from kit (counted as `installed`).
 ///   - Identical files: silent no-op (counted as `skipped`).
 ///   - Differing files: overwritten with the kit version (recorded in
 ///     `updated`) — no backup copy, the old bytes live in git history.
-///     No agent decision, no diff homework.
+///     No agent decision, no diff homework. A copy the last commit does
+///     not hold is stored as a git object first (`kept_aside`).
 ///   - `SOUL.md`: never overwritten (identity is the squaddie's own).
 pub fn install_scaffold_files_from_skip_existing(
     kit_dir: &std::path::Path,
@@ -1472,6 +1495,12 @@ pub fn install_scaffold_files_from_skip_existing(
                      left untouched. Move the directory aside and re-run `git lex kit-update`."
                 );
                 continue;
+            }
+            // The old bytes live in git history only if they were committed.
+            // A copy that was edited and not saved, or never tracked, is
+            // stored as a git object first, and its id reported.
+            if let Some(id) = keep_uncommitted_bytes(ctx.repo_root, &rel) {
+                report.kept_aside.push((rel.clone(), id));
             }
             // Differs → converge to the kit version, no .bak: the old bytes
             // live in git history. Copy-to-temp + rename so a failed write
@@ -1930,6 +1959,34 @@ mod tests {
         fs::write(&path, "name: x\noptional_kits:\n  - repolex-ai/git-lex-kit-copia@v0.2.0\n  - acme/their-kit\n").unwrap();
         remove_optional_kit(&path, "copia").unwrap();
         assert_eq!(read_repo_yml_optional_kits(&path), vec!["acme/their-kit".to_string()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bytes_the_last_commit_lacks_are_kept_as_a_git_object() {
+        let dir = std::env::temp_dir().join(format!("git-lex-keep-bytes-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let git = |args: &[&str]| {
+            let out = Command::new("git").args(args).current_dir(&dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).to_string()
+        };
+        git(&["init", "-q"]);
+        fs::write(dir.join("kept.md"), "as committed\n").unwrap();
+        git(&["add", "kept.md"]);
+        git(&["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "one"]);
+
+        // The commit holds these bytes: nothing to keep.
+        assert_eq!(keep_uncommitted_bytes(&dir, "kept.md"), None);
+        // Edited and not committed: stored, and readable back by id.
+        fs::write(dir.join("kept.md"), "edited, not saved\n").unwrap();
+        let id = keep_uncommitted_bytes(&dir, "kept.md").expect("an edited file is kept");
+        assert_eq!(git(&["cat-file", "-p", &id]), "edited, not saved\n");
+        // Never tracked: stored as well.
+        fs::write(dir.join("new.md"), "never tracked\n").unwrap();
+        let id = keep_uncommitted_bytes(&dir, "new.md").expect("an untracked file is kept");
+        assert_eq!(git(&["cat-file", "-p", &id]), "never tracked\n");
         let _ = fs::remove_dir_all(&dir);
     }
 

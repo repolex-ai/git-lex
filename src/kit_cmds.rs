@@ -530,6 +530,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     let mut total_installed = 0usize;
     let mut total_skipped = 0usize;
     let mut all_updated: Vec<String> = Vec::new();
+    let mut all_kept_aside: Vec<(String, String)> = Vec::new();
     let mut total_swept_baks = 0usize;
     // #72: which kit(s) converged each path this run. Two kits shipping the
     // SAME path with different content flip the file back and forth every
@@ -549,6 +550,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
             converged_by.entry(path.clone()).or_default().push(repo.clone());
         }
         all_updated.extend(report.updated);
+        all_kept_aside.extend(report.kept_aside);
     }
     // What a kit planted and no longer ships is removed, and each path is
     // printed: a renamed kit skill must not leave its old name behind.
@@ -635,6 +637,16 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
             for path in &all_updated {
                 println!("  {}", path);
             }
+        }
+        if !all_kept_aside.is_empty() {
+            println!(
+                "{} of them had changes that were not saved. Each old copy is kept as a git object:",
+                all_kept_aside.len()
+            );
+            for (path, id) in &all_kept_aside {
+                println!("  {}   git cat-file -p {}", path, short_sha(id));
+            }
+            println!("  Git may clear these away after two weeks. Copy out what you want to keep.");
         }
     }
 
