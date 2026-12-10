@@ -23,6 +23,10 @@ No flags and no configuration file. The repositories come from
 it runs in; the port is 7880; the log is `~/.lex/logs/gitlexd.log`. There
 is no launchd job.
 
+A repository listed in `~/.config/subtexture/stores.toml`, the list the
+whole Subtexture stack shares, is held as well. `git lex init` adds the
+repository to both lists, and `git lex uninit` takes it out of both.
+
 There is never more than one. gitlexd takes its port before it opens any
 store, and the operating system lets exactly one process listen on a port,
 so a second copy, however it was started, exits at once with "gitlexd is

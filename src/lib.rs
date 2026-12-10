@@ -1173,10 +1173,92 @@ pub fn registry_entries() -> Vec<RegistryEntry> {
                 .collect()
         })
         .unwrap_or_default();
-    // Most recent first; never-timed entries (folded from the old file) last.
+    // The stack's shared list names folders only. One that is listed there
+    // and not here is as much this machine's as the rest.
+    for path in shared_store_paths() {
+        let key = registry_key(&path);
+        if entries.iter().any(|e| registry_key(&e.path) == key) {
+            continue;
+        }
+        entries.push(RegistryEntry { genesis: crate::git::genesis_sha_at(&path), path: PathBuf::from(key), last_used: None });
+    }
+    // Most recent first; never-timed entries (folded from the old file, or
+    // known from the shared list alone) last.
     entries.sort_by(|a, b| b.last_used.cmp(&a.last_used));
     entries.retain(|e| crate::layout::lex_dir(&e.path).is_dir());
     entries
+}
+
+// ─── The stack's shared list of stores (stores.toml) ───────────
+
+/// The list every tool of the Subtexture stack shares:
+/// `~/.config/subtexture/stores.toml`, a `[[stores]]` table per folder with
+/// its `path`. It names folders and nothing else; what a store is called
+/// stays in its own `.lex/repo.yml`.
+///
+/// git-lex reads both this and its own `~/.lex/repos.json` while the stack
+/// changes over from one to the other, per tr1pl3x, and `init` writes to
+/// both.
+fn shared_stores_path() -> Option<PathBuf> {
+    tessera::SubtexturePaths::from_env().ok().map(|p| p.stores_registry_file())
+}
+
+/// The folders the shared list names. A list that is missing or cannot be
+/// read names none: the registry of git-lex's own still answers.
+fn shared_store_paths() -> Vec<PathBuf> {
+    shared_stores_path().map(|f| shared_store_paths_in(&f)).unwrap_or_default()
+}
+
+fn shared_store_paths_in(file: &std::path::Path) -> Vec<PathBuf> {
+    let Ok(text) = fs::read_to_string(file) else { return Vec::new() };
+    let Ok(doc) = text.parse::<toml::Table>() else { return Vec::new() };
+    doc.get("stores")
+        .and_then(|v| v.as_array())
+        .map(|rows| rows.iter().filter_map(|r| r.get("path")?.as_str().map(PathBuf::from)).collect())
+        .unwrap_or_default()
+}
+
+/// Add or drop one folder in the shared list at `file`. The whole document
+/// is read and written back, so a key git-lex knows nothing about is kept,
+/// and written to a temporary name and renamed, so a reader never catches
+/// half of it. A list that is there and cannot be read is left alone.
+/// Returns whether the file changed.
+fn shared_stores_edit(file: &std::path::Path, folder: &str, listed: bool) -> Result<bool, String> {
+    let mut doc = match fs::read_to_string(file) {
+        Ok(text) => text.parse::<toml::Table>().map_err(|e| format!("{} is not valid TOML: {e}", file.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => toml::Table::new(),
+        Err(e) => return Err(format!("cannot read {}: {e}", file.display())),
+    };
+    let mut rows = match doc.remove("stores") {
+        Some(toml::Value::Array(rows)) => rows,
+        Some(_) => return Err(format!("{}: `stores` is not a list", file.display())),
+        None => Vec::new(),
+    };
+    let is_it = |r: &toml::Value| r.get("path").and_then(|p| p.as_str()).is_some_and(|p| registry_key(std::path::Path::new(p)) == folder);
+    let had = rows.iter().any(is_it);
+    if had == listed {
+        return Ok(false);
+    }
+    if listed {
+        let mut row = toml::Table::new();
+        row.insert("path".into(), toml::Value::String(folder.to_string()));
+        rows.push(toml::Value::Table(row));
+    } else {
+        rows.retain(|r| !is_it(r));
+    }
+    doc.insert("stores".into(), toml::Value::Array(rows));
+    let body = toml::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    let dir = file.parent().ok_or_else(|| "the shared list has no folder".to_string())?;
+    fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    let tmp = file.with_extension(format!("toml.{}.tmp", std::process::id()));
+    fs::write(&tmp, body).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, file).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn shared_stores_set(repo_path: &std::path::Path, listed: bool) -> Result<bool, String> {
+    let file = shared_stores_path().ok_or_else(|| "no home directory".to_string())?;
+    shared_stores_edit(&file, &registry_key(repo_path), listed)
 }
 
 /// The repos this machine knows, most recently used first: every registry
@@ -1207,6 +1289,9 @@ pub fn registry_add(repo_path: &std::path::Path) {
             registry_key(repo_path)
         );
     }
+    if let Err(e) = shared_stores_set(repo_path, true) {
+        eprintln!("warning: {} was not added to the stack's shared list of stores ({e})", registry_key(repo_path));
+    }
 }
 
 /// Drop a repo from the registry. No-op if it isn't there.
@@ -1214,6 +1299,15 @@ pub fn registry_add(repo_path: &std::path::Path) {
 pub fn registry_remove(repo_path: &std::path::Path) -> bool {
     let canonical = registry_key(repo_path);
     let target = canonical.clone();
+    // Out of the shared list too, or the repository would be read back
+    // from there.
+    let was_shared = match shared_stores_set(repo_path, false) {
+        Ok(changed) => changed,
+        Err(e) => {
+            eprintln!("warning: the stack's shared list of stores was not updated ({e}) — {canonical} may still be listed there");
+            false
+        }
+    };
     let had = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let had_w = std::sync::Arc::clone(&had);
     if let Err(e) = registry_update(move |repos| {
@@ -1227,7 +1321,48 @@ pub fn registry_remove(repo_path: &std::path::Path) -> bool {
         );
         return false;
     }
-    had.load(std::sync::atomic::Ordering::SeqCst)
+    had.load(std::sync::atomic::Ordering::SeqCst) || was_shared
+}
+
+#[cfg(test)]
+mod shared_stores_tests {
+    use super::*;
+
+    fn scratch(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("git-lex-shared-stores-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_folder_is_added_once_and_dropped_and_other_keys_are_kept() {
+        let dir = scratch("edit");
+        let file = dir.join("sub").join("stores.toml");
+        assert!(shared_store_paths_in(&file).is_empty());
+        assert!(shared_stores_edit(&file, "/a/one", true).unwrap());
+        assert!(!shared_stores_edit(&file, "/a/one", true).unwrap(), "listed twice");
+        assert!(shared_stores_edit(&file, "/a/two", true).unwrap());
+        assert_eq!(shared_store_paths_in(&file), vec![PathBuf::from("/a/one"), PathBuf::from("/a/two")]);
+
+        // What another tool keeps in the file survives our writes.
+        let text = format!("note = \"kept\"\n{}", fs::read_to_string(&file).unwrap());
+        fs::write(&file, text).unwrap();
+        assert!(shared_stores_edit(&file, "/a/one", false).unwrap());
+        assert!(!shared_stores_edit(&file, "/a/one", false).unwrap());
+        assert_eq!(shared_store_paths_in(&file), vec![PathBuf::from("/a/two")]);
+        assert!(fs::read_to_string(&file).unwrap().contains("note = \"kept\""));
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_left_alone() {
+        let dir = scratch("unreadable");
+        let file = dir.join("stores.toml");
+        fs::write(&file, "stores = [[[\n").unwrap();
+        assert!(shared_stores_edit(&file, "/a/one", true).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "stores = [[[\n");
+        assert!(shared_store_paths_in(&file).is_empty());
+    }
 }
 
 /// A kit spec may end in `@ref`, naming the tag, branch or commit of the
