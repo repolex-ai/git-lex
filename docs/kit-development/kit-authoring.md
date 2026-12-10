@@ -41,7 +41,7 @@ The ontology path is a pinned contract: a kit ships
 `ontology/<kit>/<kit>.ttl` and it lands at `.lex/ontology/<kit>/<kit>.ttl`,
 where downstream consumers may rely on it by that path alone. (An older
 `scaffold/` layer installing to the repo root is still accepted for
-pre-migration kits.)
+pre-migration kits; see "The shape every kit follows" below.)
 
 The kit's **short name** comes from the repo name: `git-lex-kit-soul` → `soul`.
 Its SPARQL prefix and namespace come from the prefix declaration in its own
@@ -53,9 +53,52 @@ TTL.
   `kit-add` only accepts `optional`; base and domain kits install via
   `git lex init`.
 - `folder base:` — the repo-root folder that holds the kit's class folders
-  (e.g. `Soul`). Without it, class folders land at the repo root and the
-  folder audit is skipped.
+  (e.g. `Soul`). Without it, class folders land at the repo root (`Query/`,
+  not `Canon/Query/`) and the folder audit is skipped. **Every kit should set
+  it.**
+- `install folders: true` — make the kit's class folders at init. A folder is
+  made only for a class the ontology marks `git-lex:foldered true`; the switch
+  alone makes none. (The older key `createTypeFolders` is still read but
+  retired; write `install folders`.)
 - `init_prompts:` — variable names `git lex init` prompts the user for.
+
+### Check a kit before you release it
+
+`git lex kit-check` (from the kit's folder, or `git lex kit-check <folder>`)
+checks everything in "The shape every kit follows" and "Stored queries in a
+kit" that a machine can check, and says each problem in one sentence. It reads
+only. Run it before every push of a kit.
+
+### The shape every kit follows
+
+Kits written at different times took different shapes. A new kit, or one
+being brought up to date, follows this one:
+
+- **Layout:** `ontology/<kit>/<kit>.ttl`, `content/`, `harness/`, `www/`.
+  `scaffold/` is the pre-migration layer: it still installs, so an old kit can
+  add `content/` beside it, but put nothing new in `scaffold/`.
+- **Namespace:** `https://repolex.ai/ontology/<kit>/`. A query has to write
+  the same namespace in its `PREFIX`, and nothing checks it: a wrong one
+  returns no rows, with no error. (Canon still uses the older
+  `https://repolex.ai/ontology/kit/canon/`.)
+- **Classes** subclass `git-lex:Thing` (prefix `git-lex:`,
+  `https://repolex.ai/ontology/git-lex/`), and are marked `git-lex:foldered
+  true` when documents of the class live in a folder.
+- **A Query class**, under both `git-lex:Query` and `git-lex:Thing` (see
+  [Stored queries in a kit](#stored-queries-in-a-kit)).
+- **Frontmatter keys** are `<kit>.<Class>.<property>`, with the class written
+  exactly as in the ontology: `canon.Query.service`, `soul.Journal.soulDay`.
+- **Authoring guidance is not inherited.** A class that carries its own
+  `git-lex:authoringGuidance` shows that text, and only that text, when
+  someone creates a document. When the guidance on a parent class changes
+  (as `git-lex:Query`'s did for `service`), every kit's copy has to change
+  with it.
+- **Versions** are written in `owl:versionInfo`, with the change written at
+  the top of the file. There is no rule yet for what earns a minor or a patch
+  number.
+- **When a command a kit's skills use changes**, sweep the kit's skills and
+  README for it. `git lex query` changing to stored queries only broke two
+  kits' skills this way.
 
 ## File Ownership: What kit-update Does to Your Files
 
@@ -71,6 +114,35 @@ kit-update`.** The rules, in full:
   kit. (If it's *missing*, the kit's scaffold restores it, and kit-update
   self-heals its `soulId` from the repo's genesis commit.)
 
+- A document that says `kitManaged: true` and that **no installed kit ships
+  any more** → **deleted**, and its path is printed. This is how a kit takes
+  back a skill or query it renamed or dropped. A document without that line
+  is never deleted, whatever its name or folder.
+
+### Documents a kit delivers: skills, queries and the rest
+
+A kit delivers a document by shipping it under `content/` at the path it
+should have in the repository: `content/Soul/Skill/soul-kit-journal.md` in the
+soul kit lands at `Soul/Skill/soul-kit-journal.md`; a Copia skill ships at
+`content/Copia/Skill/copia-kit-<name>.md`. Three rules, all of them the kit
+author's to keep (goodlux, 2026-11-22):
+
+1. **The file name starts with `<kit>-kit-`**: `soul-kit-journal.md`,
+   `copia-kit-make-a-scene.md`. Someone looking at a folder can tell at a
+   glance which files came from a kit. The name is for readers; git-lex does
+   not act on it.
+2. **The frontmatter says `kitManaged: true`**, spelled with the class like
+   any other key (`soul.Skill.kitManaged: true`). This line is what git-lex
+   acts on when it deletes. Never put it in a document an agent wrote.
+3. **The body opens by saying so**: that the kit delivers this file, that
+   every `git lex kit-update` replaces it, and that a changed version belongs
+   in a new file under another name.
+
+Deliver what explains the kit and its tools to someone on their first day.
+A kit-delivered document that has gone out of date is worse than none, so
+drop it from the kit when nobody keeps it current; the next kit-update removes
+it everywhere.
+
 There is no `--force`, no drift sidecar, no `.bak` stash for kit-shipped
 files. Any `<file>.bak` left beside a kit-owned path by the retired backup
 mechanism is swept on the next kit-update. (The one place a `.bak` is still
@@ -83,6 +155,63 @@ own a file.
 **Consequence for kit authors:** do not ship a file you expect agents to
 customize. If agents need a customization point, give them a separate file
 that the kit does *not* ship (like `settings.local.json`, or `SOUL.md`).
+
+### Stored queries in a kit
+
+A kit that ships queries gives agents one line to run instead of SPARQL to
+copy: `syrinx query '<copia/Query/copia-kit-waiting>'`. Every kit ontology
+should have a Query class, so its queries can be shipped this way (goodlux,
+2026-11-28).
+
+**The class.** `<kit>:Query rdfs:subClassOf git-lex:Query`, in the kit's
+folder (`Copia/Query/`). It inherits `sparql`, `parameter` and the required
+`service` from `git-lex:Query`; do not redeclare them. If the class carries
+its own `git-lex:authoringGuidance`, that text is what an author sees, so it
+must say to set `service` (copy git-lex's wording).
+
+**The document.** `content/<Folder>/Query/<kit>-kit-<name>.md`:
+
+````markdown
+---
+copia.Query.id: <copia/Query/copia-kit-image>
+copia.Query.title: "Everything Pan knows about one image"
+copia.Query.service: "pan"
+copia.Query.parameter: "image:iri"
+copia.Query.kitManaged: true
+---
+
+# Everything Pan knows about one image
+
+> **Delivered by the copia kit.** `git lex kit-update` replaces this file, so
+> do not edit it. To change it, copy it to a new name of your own.
+
+```sparql
+PREFIX pan: <https://repolex.ai/ontology/pan/>
+SELECT ?p ?o WHERE { ?image ?p ?o }
+```
+````
+
+Things that are easy to get wrong:
+
+- **The id is the name.** A query is run by its id exactly as stored, in
+  quotes on the command line: `git lex query '<soul/Query/soul-kit-recent>'`.
+  The id uses the kit's lowercase name (`soul`), not the folder (`Soul`).
+- **`service` is required** and says which daemon runs it: `git-lex`, `pan`,
+  `ravel`, `horae`, `punctum`, or `syrinx`. Each tool runs only its own
+  service and names `syrinx query` for the rest. `syrinx` means the query
+  joins several stores; only then does the text use `SERVICE` blocks. A query
+  for one store is written as plain triples, with no `SERVICE` wrapper.
+- **Declare every prefix you use that is not a kit prefix in the soul.**
+  gitlexd reads and fills in a query before anyone runs it, and it knows only
+  the prefixes of kits installed in that soul. `pan:`, `horae:`, `ravel:` and
+  `punctum:` must be declared in the query.
+- **An `iri` parameter takes a relative id.** `image=pan/Image/abc12345` is
+  resolved against the caller's own store, the same base Pan and the other
+  daemons use.
+- **`.lex/query/` is gone.** git-lex no longer reads it; a query there is
+  found by nothing.
+- **Check it:** `git lex query` lists the soul's stored queries with their
+  service; then run yours through the tool its service names.
 
 ### A Shared Working Tree Is a Shared Commit
 
@@ -217,34 +346,21 @@ one (the edit would be reverted).
 
 ### Skill Naming
 
-Kit-shipped skills are named:
-
-```
-<namespace>-<base|fork>-<name>
-```
-
-- **`<namespace>`** — whose skill it is (`lex` for git-lex's own).
-- **`<base|fork>`** — whether it is meant to be run from a fork, or only from
-  the base repo. This is the part that saves someone from running a skill
-  somewhere it will do the wrong thing.
-- **`<name>`** — what it does, in the fewest words that stay clear.
-
-Example: `lex-base-write-ontology`.
-
-**The filename, the `skillId`, and every documented invocation must match.** A
-skill whose id and invocation disagree is worse than one with a poor name,
-because the failure shows up at call time rather than at read time.
-
-Some foundational skills (such as `journal`, `search-your-soul`, and `check-mail`)
-use single-word naming for historical compatibility.
+A kit-delivered skill follows the same rule as every document a kit delivers:
+`<kit>-kit-<name>` (`soul-kit-journal`, `copia-kit-make-a-scene`). The file
+name, the skill's `id`, and every documented invocation (`/soul-kit-journal
+read`) must match. A skill whose id and invocation disagree is worse than one
+with a poor name, because the failure shows up at call time rather than at read
+time.
 
 ## kit-update, End to End
 
-`git lex kit-update` refreshes every installed kit; `git lex kit-update <kit>`
-narrows only the *fetch*. **An argument may narrow what is fetched, never what
-is rebuilt** — derived artifacts are always regenerated for every installed
-kit, because the ontology mirror rewrite deletes every kit's generated shapes
-on every run.
+`git lex kit-update` refreshes every installed kit, and so does `git lex
+kit-update <kit>`: naming a kit no longer narrows anything (kits depend
+on the base kit's ontology, and refreshing one alone left souls failing
+the base kit's newer rules, 2026-11-28). Derived artifacts are always
+regenerated for every installed kit, because the ontology mirror rewrite
+deletes every kit's generated shapes on every run.
 
 One run does, in order:
 
@@ -265,5 +381,6 @@ One run does, in order:
    audit (missing/extra folder warnings, a reap of retired class folders that
    hold nothing but scaffold, and a receipt naming deprecated-class folders
    still on disk — content is never deleted).
-7. **Converge the Git pre-commit hook**, self-heal `SOUL.md`'s `soulId`, and
-   reload the ontology graph in the store.
+7. **Converge the Git pre-commit hook** and self-heal `SOUL.md`'s `soulId`.
+   The store's `repo-ontology` graph picks up the new ontologies on the next
+   sync, which reloads it every time.

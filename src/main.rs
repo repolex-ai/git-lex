@@ -18,11 +18,14 @@ mod hooks;
 mod init;
 mod shacl;
 mod kit_cmds;
+mod kit_check;
 mod create;
 mod save;
 mod query;
 mod voice;
 mod session;
+mod identity_cmd;
+mod status;
 
 use git_lex::git::auto_commit_snapshot;
 
@@ -55,32 +58,85 @@ enum Commands {
         /// this adds a domain-specific kit on top.
         #[arg(long)]
         kit: Option<String>,
+        /// The group of stores this one belongs to: the first part of its
+        /// address. One word of lowercase letters and digits. Asked for
+        /// when not given; the suggested answer is `local`.
+        #[arg(long)]
+        org: Option<String>,
+        /// This store's name: the second part of its address. For a soul
+        /// it is the agent's username. Asked for when not given; the
+        /// suggested answer comes from the folder name.
+        #[arg(long)]
+        store: Option<String>,
+        /// The name the agent's saves are signed with, for a kit that
+        /// asks for one. Asked for when not given; the suggested answer
+        /// is the store name.
+        #[arg(long)]
+        agent_name: Option<String>,
+        /// Answer yes to every yes-or-no question, and take the suggested
+        /// answer for every name not given. Nothing is asked.
+        #[arg(long, short = 'y')]
+        yes: bool,
+        /// Print one JSON object on standard output and send everything
+        /// else to standard error.
+        #[arg(long)]
+        json: bool,
     },
-    /// Ask your soul's graph a SPARQL question, through gitlexd.
+    /// Check this store's setup: its names and address, its kits, the
+    /// pre-commit check, the machine's list of stores, and gitlexd. Changes nothing.
+    /// Exits 1 when something is wrong, with one line saying what to do.
+    Status {
+        /// Print one JSON object instead of text.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a STORED query: a Query document saved in your soul or delivered by a kit.
     ///
-    /// The query goes to the soul your session started in. Nothing to pass
-    /// and nothing to set: the soul is read from the process that started
-    /// the session, whatever directory the shell is in now. The store holds
-    /// everything: current documents, files, commits, and the full history
-    /// of every statement (see docs/using/queries.md). Prefixes for the
-    /// installed kits are added for you; a pattern with no GRAPH clause
-    /// sees every graph.
+    /// `git lex query '<id>'` runs a stored query, named by its id exactly as
+    /// stored, in quotes: `git lex query '<soul/Query/soul-kit-recent>'`.
+    /// `git lex sparql "<text>"` runs SPARQL you type. `git lex query` alone
+    /// lists the stored queries.
     ///
-    /// Starts gitlexd if none is running. `git lex direct`
-    /// reads the working tree on its own.
+    /// Every stored query names the service it runs against (`service` in its
+    /// frontmatter). git-lex runs only `git-lex` queries. A query for pan,
+    /// ravel, horae, punctum or syrinx is refused, and `syrinx query '<id>'`
+    /// runs it.
+    ///
+    /// The query goes to the soul your session started in, through gitlexd,
+    /// which is started if none is running.
     ///
     /// Examples:
-    ///   git lex query "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
-    ///   git lex query "SELECT ?c WHERE { ?c a git2:Commit } LIMIT 5"
-    ///   git lex query recent
-    ///
-    /// A bare name runs the STORED query saved as .lex/query/<name>.md in
-    /// the soul — plain markdown whose first code block is the query.
+    ///   git lex query                       list the stored queries
+    ///   git lex query '<soul/Query/soul-kit-recent>'
+    ///   git lex query '<copia/Query/being-description>' being=sylkie-glitch
     Query {
-        /// SPARQL text, or the name of a stored query in .lex/query/
-        query: String,
+        /// The stored query's id in angle brackets, quoted:
+        /// '<soul/Query/soul-kit-recent>'. Leave it out to list them.
+        name: Option<String>,
+        /// Values for a saved query's parameters, each written name=value
+        /// (`being=sylkie`). The query document declares what it takes,
+        /// and of what kind; a value is text unless its parameter says
+        /// otherwise.
+        params: Vec<String>,
         /// Emit SPARQL 1.1 JSON Results format on stdout. Suppresses the
         /// human-readable table and the trailing stats line (stats go to stderr).
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run SPARQL you type against your soul's own store, through gitlexd.
+    ///
+    /// For a STORED query, use `git lex query '<soul/Query/soul-kit-recent>'`. The store holds current
+    /// documents, files, commits, and the full history of every statement (see
+    /// docs/using/queries.md). Prefixes for the installed kits are added for
+    /// you; a pattern with no GRAPH clause sees every graph.
+    ///
+    /// Examples:
+    ///   git lex sparql "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
+    ///   git lex sparql "SELECT ?c WHERE { ?c a git2:Commit } LIMIT 5"
+    Sparql {
+        /// The SPARQL text
+        query: String,
+        /// Emit SPARQL 1.1 JSON Results format on stdout.
         #[arg(long)]
         json: bool,
     },
@@ -97,8 +153,14 @@ enum Commands {
     ///   git lex direct "SELECT * WHERE { ?s ?p ?o } LIMIT 10"
     ///   git lex direct recent
     Direct {
-        /// SPARQL text, or the name of a stored query in .lex/query/
+        /// SPARQL text, or the name of a saved query (`recent`, or
+        /// `kit/name` when two kits share a name)
         query: String,
+        /// Values for a saved query's parameters, each written name=value
+        /// (`being=sylkie`). The query document declares what it takes,
+        /// and of what kind; a value is text unless its parameter says
+        /// otherwise.
+        params: Vec<String>,
         /// Emit SPARQL 1.1 JSON Results format on stdout. Suppresses the
         /// human-readable table and the trailing stats line (stats go to stderr).
         #[arg(long)]
@@ -123,7 +185,13 @@ enum Commands {
     /// triggers a loud FULL rebuild. Also refreshes the .spo sidecars from
     /// the working tree. Hand-authored `.lex/**/*.nq` files are read by
     /// `direct`, not by sync.
-    Sync,
+    Sync {
+        /// Build the whole store again from git, from the first commit.
+        /// The old store keeps answering until the new one is ready, and
+        /// nothing is stopped or deleted by hand.
+        #[arg(long)]
+        rebuild: bool,
+    },
     /// Write the repo's semantic index as one TSV file built for an LLM's
     /// context cache (the neural KV-cache: hold a whole soul's graph
     /// resident for zero-latency recall).
@@ -168,9 +236,11 @@ enum Commands {
         /// nothing. Exit 0 means a real save would pass its gates.
         #[arg(long)]
         dry_run: bool,
-        /// Do not bump updatedDate on existing documents (useful for mechanical migrations and bulk sweeps)
+        /// Say that this commit only reshapes files (a key renamed by a
+        /// script, a bulk cleanup): it then does not count as a change to
+        /// any document, and their updatedDate stays where it was.
         #[arg(long)]
-        no_restamp: bool,
+        mechanical: bool,
     },
     /// Remove .lex/ entirely (content files and git history are preserved).
     Nuke,
@@ -180,9 +250,21 @@ enum Commands {
     /// differs is overwritten — no backup copies, the old bytes live in git
     /// history (`git log -p -- <file>`). `SOUL.md` is never overwritten.
     KitUpdate {
-        /// Kit to update (e.g., repolex-ai/git-lex-kit-squad). If omitted,
-        /// updates ALL installed kits (base + domain + optionals).
+        /// Accepted for old habits; every installed kit is refreshed either
+        /// way, so the kits stay in step with the base kit they build on.
         kit: Option<String>,
+    },
+    /// Check a kit's folder before it is released, and say what would go wrong
+    ///
+    /// Reads only. Checks that the ontology is at ontology/<kit>/<kit>.ttl and
+    /// only there, parses, and uses https://repolex.ai/ontology/<kit>/; that
+    /// every document the kit ships uses a class its ontology declares, is
+    /// named <kit>-kit-<name>.md and says kitManaged: true; that every Query
+    /// names its service; and that every stored-query id the kit mentions is
+    /// one it ships. Run it from the kit's folder, or name the folder.
+    KitCheck {
+        /// The kit's folder (default: the current folder)
+        folder: Option<String>,
     },
     /// Add an optional kit to this repo
     ///
@@ -222,12 +304,61 @@ enum Commands {
         #[arg(long)]
         list: bool,
     },
+    /// The agent's own key and token: who this session is, provably
+    Identity {
+        #[command(subcommand)]
+        command: IdentityCommands,
+    },
     /// Inspect active session attestation, genesis SHA, and substrate provenance
     #[command(hide = true)]
     Session {
         /// Emit as JSON
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IdentityCommands {
+    /// Say that this folder is this agent: make its key (once) and list the public half on this machine
+    Bind,
+    /// Print this session's agent token, for an `Authorization: Bearer` header
+    Token {
+        /// Print the token of the PERSON this machine belongs to. For that person's own tools (a UI server they run); refused inside an agent's session
+        #[arg(long, conflicts_with = "service")]
+        owner: bool,
+        /// Print the token of a SERVICE acting under a grant (see `identity grant`). The service's own way to get its token
+        #[arg(long, value_name = "NAME")]
+        service: Option<String>,
+    },
+    /// Let a service act for you: it gets its own key, and a grant you sign saying what it may do and until when
+    Grant {
+        /// The service's name: lowercase letters, digits and dashes (subtexture-ui)
+        service: String,
+        /// What it may do, as words separated by spaces, each `engine:read` or `engine:write` (for example "pan:read pan:write syrinx:read")
+        #[arg(long)]
+        scope: String,
+        /// How many days the grant lasts (8 to 366)
+        #[arg(long, default_value_t = 90)]
+        days: u64,
+    },
+    /// List the grants on this machine: which service acts for whom, for what, until when
+    Grants,
+    /// End a service's grant now; its tokens stop being accepted at once
+    Revoke {
+        /// The service's name
+        service: String,
+    },
+    /// Check a token read from standard input and print who it speaks for (exit 1 when it is refused)
+    Check,
+    /// Show which agent this session is and how long its token has left
+    Show,
+    /// Say that this folder's identity is the PERSON this machine belongs to (run by that person, from a plain terminal)
+    Owner,
+    /// End an agent's current key (lost or copied); what it signed before still verifies
+    Retire {
+        /// The agent's id: its repo's full first-commit hash
+        id: String,
     },
 }
 
@@ -299,15 +430,17 @@ fn main() {
 /// only place that prints it and exits (#33).
 fn run(command: Commands) -> Outcome {
     match command {
-        Commands::Init { directory, kit } => init::cmd_init(directory, kit),
+        Commands::Init { directory, kit, org, store, agent_name, yes, json } => init::cmd_init(init::InitArgs { directory, kit, org, store, agent_name, yes, json }),
         Commands::Create { doctype, instance_id, list, json } => create::cmd_create(doctype.as_deref(), instance_id.as_deref(), list, json),
         Commands::List { json } => {
             create::cmd_list(json);
             Ok(())
         }
-        Commands::Save { message, dry_run, no_restamp } => save::cmd_save(&message, dry_run, no_restamp),
-        Commands::Query { query, json } => query::cmd_query(query, json),
-        Commands::Direct { query, json } => query::cmd_direct(query, json),
+        Commands::Status { json } => status::cmd_status(json),
+        Commands::Save { message, dry_run, mechanical } => save::cmd_save(&message, dry_run, mechanical),
+        Commands::Query { name, params, json } => query::cmd_query(name, params, json),
+        Commands::Sparql { query, json } => query::cmd_sparql(query, json),
+        Commands::Direct { query, params, json } => query::cmd_direct(query, params, json),
         Commands::Hook { event } => {
             match event.as_str() {
                 "pre-commit" => save::hook_pre_commit(),
@@ -316,15 +449,27 @@ fn run(command: Commands) -> Outcome {
         }
         Commands::Nuke => cmd_nuke(),
         Commands::KitUpdate { kit } => kit_cmds::cmd_kit_update(kit),
+        Commands::KitCheck { folder } => kit_check::cmd_kit_check(folder),
         Commands::KitAdd { kit } => kit_cmds::cmd_kit_add(kit),
         Commands::KitRemove { kit, force } => kit_cmds::cmd_kit_remove(kit, force),
-        Commands::Sync => cmd_sync(),
+        Commands::Sync { rebuild } => cmd_sync(rebuild),
         Commands::ExportSpine => export_spine::cmd_export_spine(),
         Commands::Soul { command } => match command {
             SoulCommands::Session { json } => session::cmd_session(json),
             SoulCommands::Voice { message, list } => voice::cmd_voice(message.as_deref(), list),
         },
         Commands::Voice { message, list } => voice::cmd_voice(message.as_deref(), list),
+        Commands::Identity { command } => match command {
+            IdentityCommands::Bind => identity_cmd::cmd_bind(),
+            IdentityCommands::Token { owner, service } => identity_cmd::cmd_token(owner, service.as_deref()),
+            IdentityCommands::Grant { service, scope, days } => identity_cmd::cmd_grant(&service, &scope, days),
+            IdentityCommands::Grants => identity_cmd::cmd_grants(),
+            IdentityCommands::Revoke { service } => identity_cmd::cmd_revoke(&service),
+            IdentityCommands::Check => identity_cmd::cmd_check(),
+            IdentityCommands::Show => identity_cmd::cmd_show(),
+            IdentityCommands::Owner => identity_cmd::cmd_owner(),
+            IdentityCommands::Retire { id } => identity_cmd::cmd_retire(&id),
+        },
         Commands::Session { json } => session::cmd_session(json),
     }
 }
@@ -337,11 +482,23 @@ fn run(command: Commands) -> Outcome {
 /// writer, so the work is handed to it and waited for; a repo gitlexd does
 /// not hold (not in the registry) syncs here. Without gitlexd the
 /// engine runs in this process, as it always has.
-fn cmd_sync() -> Outcome {
+fn cmd_sync(rebuild: bool) -> Outcome {
     let root = require_git_root()?;
-    if git_lex::gitlexd::client::running()
-        && let Some(genesis) = git_lex::git::genesis_sha_at(&root) {
-            match git_lex::gitlexd::client::sync_and_wait(&genesis) {
+    if rebuild {
+        // A note for whichever process does the sync, here or gitlexd's
+        // worker: it is read, acted on, and removed when the rebuild is done.
+        let note = git_lex::sync::rebuild_note(&root);
+        if let Some(dir) = note.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(&note, "asked for by `git lex sync --rebuild`\n")
+            .map_err(|e| Failure::new(format!("fatal: cannot write {}: {e}", note.display())))?;
+    }
+    // Start gitlexd if it is down: after a stop, a sync or a save used to
+    // leave it down, and callers over HTTP got no answer until someone ran
+    // a query (m4xx, 2026-11-19).
+    if git_lex::gitlexd::client::ensure_running().is_ok() {
+            match git_lex::gitlexd::client::sync_and_wait(&root) {
                 Ok(state) => {
                     let to = state["synced_to"].as_str().unwrap_or("(nothing)");
                     println!(
@@ -370,8 +527,8 @@ fn commit_and_push_nuke(root: &std::path::Path) {
     let has_changes = matches!(&status, Ok(o) if !String::from_utf8_lossy(&o.stdout).trim().is_empty());
     if has_changes {
         let _ = Command::new("git").args(["add", "-A"]).current_dir(root).status();
-        let commit = Command::new("git")
-            .args(["commit", "-m", "git lex nuke"])
+        let commit = git_lex::identity::git_commit(git_lex::identity::session_signer().as_ref())
+            .args(["-m", "git lex nuke"])
             .current_dir(root)
             .status();
         if matches!(commit, Ok(s) if s.success()) {
@@ -461,9 +618,7 @@ fn cmd_nuke() -> Outcome {
     // gitlexd first: it holds this store open and syncs on every commit,
     // and the commits below would otherwise make it recreate `.lex/` in
     // the repository being cleaned. Nothing to say when it is not running.
-    if let Some(genesis) = git_lex::git::genesis_sha_at(&root) {
-        git_lex::gitlexd::client::forget(&genesis);
-    }
+    git_lex::gitlexd::client::forget(&root);
 
     // Remove our section from the pre-commit hook
     let _ = hooks::remove_hook();

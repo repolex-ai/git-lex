@@ -74,7 +74,7 @@ mod man_page_tests {
             .unwrap()
             .replace("\\-", "-");
         for sub in [
-            "init", "query", "sync", "list", "create", "save", "nuke",
+            "init", "status", "query", "sync", "list", "create", "save", "nuke",
             "kit-update", "kit-add", "kit-remove", "serve", "soul",
         ] {
             assert!(page.contains(sub), "man page must document `{sub}`:\n{page}");

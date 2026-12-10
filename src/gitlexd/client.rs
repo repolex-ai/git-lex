@@ -2,6 +2,7 @@
 //! localhost, short timeouts: a daemon that is not there must cost the
 //! caller milliseconds, not seconds.
 
+use std::path::Path;
 use std::time::Duration;
 
 fn agent(timeout: Duration) -> ureq::Agent {
@@ -100,9 +101,24 @@ fn gitlexd_exe() -> Option<std::path::PathBuf> {
     std::env::split_paths(&path).map(|d| d.join(name)).find(|p| p.is_file())
 }
 
+/// Where gitlexd serves the store of the repository at `root`:
+/// `/git-lex/{squad}/{username}`, the two names in its `.lex/repo.yml`.
+/// A repository without them has no address, and is told how to get one.
+fn store_url(root: &Path) -> Result<String, String> {
+    let y = crate::RepoYml::load(root);
+    match (y.squad, y.username) {
+        (Some(squad), Some(username)) => Ok(format!("{}/git-lex/{squad}/{username}", super::base_url())),
+        _ => Err(format!(
+            "{} has no squad and username in .lex/repo.yml, so gitlexd cannot serve it.\n\
+             What to do: add two lines to .lex/repo.yml, `squad: <name>` and `username: <name>`, then run `git lex sync`.",
+            root.display()
+        )),
+    }
+}
+
 pub fn health() -> Option<serde_json::Value> {
     let resp = agent(Duration::from_millis(800))
-        .get(format!("{}/health", super::base_url()))
+        .get(format!("{}/git-lex/health", super::base_url()))
         .call()
         .ok()?;
     let (status, _, body) = read(resp);
@@ -111,26 +127,28 @@ pub fn health() -> Option<serde_json::Value> {
 
 /// Tell gitlexd this soul's HEAD moved. Fire and forget: the caller does not
 /// wait, and a gitlexd that is not running is not an error here.
-pub fn nudge(genesis: &str) {
+pub fn nudge(root: &Path) {
+    let Ok(store) = store_url(root) else { return };
     let _ = agent(Duration::from_millis(800))
-        .post(format!("{}/soul/{genesis}/sync", super::base_url()))
+        .post(format!("{store}/sync"))
         .send_empty();
 }
 
 /// Tell gitlexd to drop this soul: close its store and stop watching the
 /// repository. Waits (briefly) for the answer, because the caller is about
 /// to delete the store's directory. A gitlexd that is not running is fine.
-pub fn forget(genesis: &str) {
+pub fn forget(root: &Path) {
+    let Ok(store) = store_url(root) else { return };
     let _ = agent(Duration::from_secs(10))
-        .delete(format!("{}/soul/{genesis}", super::base_url()))
+        .delete(store)
         .call();
 }
 
 /// Ask gitlexd to sync this soul and wait until it has. Returns the soul's
 /// state as gitlexd reports it.
-pub fn sync_and_wait(genesis: &str) -> Result<serde_json::Value, String> {
+pub fn sync_and_wait(root: &Path) -> Result<serde_json::Value, String> {
     let resp = agent(Duration::from_secs(3600))
-        .post(format!("{}/soul/{genesis}/sync?wait=1", super::base_url()))
+        .post(format!("{}/sync?wait=1", store_url(root)?))
         .send_empty()
         .map_err(|e| format!("gitlexd did not answer: {e}"))?;
     let (status, _, body) = read(resp);
@@ -149,10 +167,33 @@ pub struct QueryResponse {
     pub body: String,
 }
 
-pub fn query(genesis: &str, sparql: &str) -> Result<QueryResponse, String> {
-    let resp = agent(Duration::from_secs(3600))
-        .post(format!("{}/soul/{genesis}/sparql", super::base_url()))
-        .header("content-type", "application/sparql-query")
+/// The token of whoever is at this command: the session's agent, or, from a
+/// plain terminal, the person this machine belongs to. None when neither
+/// has a key, and the query is then sent as a caller nobody knows.
+fn caller_token() -> Option<String> {
+    use crate::identity;
+    let host = identity::host_dir()?;
+    let session = super::session::session_soul().ok()?;
+    let persons = (!session.from_harness())
+        .then(|| identity::load_owner(&host).ok().flatten())
+        .flatten()
+        .and_then(|owner| crate::registry_entries().into_iter().find(|e| e.genesis.as_deref() == Some(owner.genesis.as_str())))
+        .map(|e| std::path::PathBuf::from(e.path))
+        .filter(|p| identity::has_key(p));
+    let root = persons.unwrap_or(session.root);
+    identity::has_key(&root).then(|| identity::token(&root, &host, identity::now_secs()).ok()).flatten()
+}
+
+pub fn query(root: &Path, sparql: &str) -> Result<QueryResponse, String> {
+    // Every query says who is asking. gitlexd reads the token and does not
+    // yet act on it: no caller is refused (goodlux, 2026-11-21).
+    let mut request = agent(Duration::from_secs(3600))
+        .post(format!("{}/sparql", store_url(root)?))
+        .header("content-type", "application/sparql-query");
+    if let Some(token) = caller_token() {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let resp = request
         .send(sparql)
         .map_err(|e| format!("gitlexd did not answer: {e}"))?;
     let (status, content_type, body) = read(resp);
@@ -163,9 +204,9 @@ pub fn query(genesis: &str, sparql: &str) -> Result<QueryResponse, String> {
     }
 }
 
-pub fn souls() -> Result<serde_json::Value, String> {
+pub fn stores() -> Result<serde_json::Value, String> {
     let resp = agent(Duration::from_secs(5))
-        .get(format!("{}/souls", super::base_url()))
+        .get(format!("{}/git-lex/stores", super::base_url()))
         .call()
         .map_err(|e| format!("gitlexd did not answer: {e}"))?;
     let (status, _, body) = read(resp);

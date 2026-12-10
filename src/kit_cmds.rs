@@ -13,7 +13,7 @@ use git_lex::{find_git_root, resolve_kit_spec};
 
 use crate::harness;
 use crate::hooks;
-use git_lex::kit::{append_optional_kit, fetch_and_validate_optional_kit, fetch_kit_from_github,
+use git_lex::kit::{append_optional_kit, fetch_and_validate_optional_kit,
                  installed_kit_sha, record_kit_sha, remote_kit_sha, short_sha,
                  install_scaffold_files_from_skip_existing, kit_config_str,
                  read_repo_yml_optional_kits, remove_kit_install_dir, remove_optional_kit,
@@ -23,7 +23,7 @@ use crate::shacl::{build_shacl_shapes, parse_shacl_hints};
 use git_lex::kit::ensure_engine_gitignore;
 #[cfg(test)]
 use git_lex::kit::{ENGINE_GITIGNORE_BEGIN, ENGINE_GITIGNORE_END};
-use git_lex::{open_or_create_store, require_git_root, BASE_KIT};
+use git_lex::{require_git_root, BASE_KIT};
 
 // ─── kit-update ────────────────────────────────────────────────
 
@@ -31,7 +31,7 @@ use git_lex::{open_or_create_store, require_git_root, BASE_KIT};
 /// Fetch a single kit into its install dir. Caller decides whether to
 /// remove-and-replace (cleanest for update) or skip-if-present.
 /// Returns true on success.
-fn fetch_kit_for_update(kit_spec: &str) -> Outcome<bool> {
+fn fetch_kit_for_update(kit_spec: &str, sha: Option<&str>) -> Outcome<bool> {
     let root = match find_git_root() {
         Some(r) => r,
         None => return Ok(false),
@@ -42,7 +42,7 @@ fn fetch_kit_for_update(kit_spec: &str) -> Outcome<bool> {
     if fs::create_dir_all(&kit_dir).is_err() {
         return Ok(false);
     }
-    fetch_kit_from_github(kit_spec, &kit_dir)
+    git_lex::kit::fetch_kit_at(kit_spec, &kit_dir, sha)
 }
 
 /// Regenerate the derived artifacts of every installed kit (the list is
@@ -292,6 +292,9 @@ pub(crate) fn emit_class_templates(kit_name: &str, root: &std::path::Path, creat
         // line each is not.
         let mut emitted_keys: std::collections::HashSet<String> = std::collections::HashSet::new();
         for (prop_name, prop_type, _required, _comment) in properties {
+            if git_lex::NOT_FOR_THE_WRITER.contains(&prop_name.as_str()) {
+                continue;
+            }
             let key = format!("{}.{}.{}", short, type_name, prop_name);
             if !emitted_keys.insert(key.clone()) {
                 continue;
@@ -359,7 +362,14 @@ pub(crate) fn collect_kits_for_update(root: &std::path::Path, target: Option<&st
             if matched.is_empty() {
                 return Err(Failure::new(format!("Kit '{}' is not installed in this repo. Use `git lex kit-add` first.", t)));
             }
-            Ok(matched)
+            // Naming a kit no longer narrows the fetch: every installed kit is
+            // refreshed. Kits depend on each other through the base kit's
+            // ontology, so refreshing one alone can leave another failing its
+            // rules (nug3, 2026-11-28: copia alone left the base at 0.23.0;
+            // base with copia then required `service` on the old soul kit's
+            // queries and blocked his save). A refresh takes seconds.
+            let _ = matched;
+            Ok(git_lex::installed_kit_specs(root))
         }
     }
 }
@@ -419,7 +429,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
         let remote = remote_kit_sha(spec);
 
         println!("Updating kit '{}/{}' from GitHub...", org, repo);
-        if !fetch_kit_for_update(spec)? {
+        if !fetch_kit_for_update(spec, remote.as_deref())? {
             return Err(Failure::new([format!("Failed to fetch kit '{}' from GitHub.", spec), format!("Check network access to https://github.com/{}/{}", org, repo)].join("\n")));
         }
 
@@ -472,6 +482,48 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
         }
         all_updated.extend(report.updated);
     }
+    // What a kit planted and no longer ships is removed, and each path is
+    // printed: a renamed kit skill must not leave its old name behind.
+    // Every installed kit is asked, not only the one being updated: a file
+    // another kit ships has not been dropped.
+    let kit_dirs: Vec<std::path::PathBuf> = all_installed_kits
+        .iter()
+        .map(|spec| {
+            let (org, repo, _) = resolve_kit_spec(spec);
+            lex_dir.join("kit").join(org).join(repo)
+        })
+        .collect();
+    let dropped = git_lex::kit::remove_dropped_kit_files(&root, &kit_dirs);
+    // A kit that renamed a file ships it under a new name in the same
+    // folder, usually with `<kit>-kit-` in front. Saying "removed" for those
+    // made m3rc think his journal skill was gone (2026-11-28), so a dropped
+    // file whose new name is there is reported as renamed.
+    let renamed_to = |old: &str| -> Option<String> {
+        let path = std::path::Path::new(old);
+        let stem = path.file_stem()?.to_string_lossy().to_string();
+        let folder = root.join(path.parent()?);
+        std::fs::read_dir(&folder).ok()?.flatten().find_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            let (_, rest) = name.split_once("-kit-")?;
+            (rest == format!("{stem}.md")).then(|| path.parent().map(|p| p.join(&name).display().to_string()).unwrap_or(name.clone()))
+        })
+    };
+    let (renamed, removed): (Vec<_>, Vec<_>) = dropped.iter().map(|old| (old, renamed_to(old))).partition(|(_, new)| new.is_some());
+    if !renamed.is_empty() {
+        println!("Renamed {} kit file(s); the kit ships them under a new name now:", renamed.len());
+        for (old, new) in &renamed {
+            println!("  {old} → {}", new.as_deref().unwrap_or(""));
+        }
+    }
+    if !removed.is_empty() {
+        println!(
+            "Removed {} kit file(s) that no installed kit ships any more (the old copies are in git history):",
+            removed.len()
+        );
+        for (path, _) in &removed {
+            println!("  {path}");
+        }
+    }
     if total_swept_baks > 0 {
         println!(
             "Swept {} retired .bak convergence backup(s) — git history is the backup",
@@ -494,7 +546,6 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
 
     // Stored-query starters: create .lex/query/ with the defaults if this
     // repo has never had one (folder exists = operator's, untouched).
-    crate::query::scaffold_default_queries(&root);
 
     // File-level hook reap (twin of the registration reap) — extracted
     // step, see fn doc.
@@ -586,6 +637,32 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
         eprintln!("warning: root SOUL.md is missing and the kit scaffold did not restore it —");
         eprintln!("`git lex sync`/`save` will refuse to run until it exists.");
     }
+    // The username SOUL.md declares goes onto the machine's list of keys
+    // (once; it is permanent there) and into .lex/repo.yml.
+    if let Some(host) = git_lex::identity::host_dir() {
+        match git_lex::identity::adopt_username(&root, &host, git_lex::identity::now_secs()) {
+            Ok(_) => {}
+            Err(why) => eprintln!("warning: {why}"),
+        }
+    }
+    git_lex::soul_md::heal_store_lines(&root);
+    // A soul with no username keeps its old address, and nothing else in
+    // this run would say why (w3bl0rd, 2026-11-19).
+    if git_lex::soul_md::soul_kit_installed(&root) && root.join("SOUL.md").is_file() {
+        match git_lex::soul_md::username_at(&root) {
+            Some(name) if git_lex::identity::valid_username(&name) => {}
+            Some(name) => println!(
+                "SOUL.md: soul.Soul.username is {name:?}, which cannot be used: a username is one word of lowercase \
+                 letters and digits with at least one letter from g to z. Until it is, this soul keeps its old address."
+            ),
+            None => println!(
+                "SOUL.md has no soul.Soul.username line, so this soul keeps its old address \
+                 (https://repolex.ai/soul/Soul/<first commit>) and its store stays under https://repolex.ai/. \
+                 The name is permanent once taken, so it is the soul's human who says what it is. \
+                 Then add `soul.Soul.username: \"<name>\"` to SOUL.md's frontmatter and run `git lex kit-update` again."
+            ),
+        }
+    }
 
     if already_current > 0 {
         println!("{} of {} kit(s) were already current — nothing changed for those.",
@@ -594,8 +671,6 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
     println!("Kit update complete: {} kit(s) fetched, {} kit(s) rebuilt.",
              kits_to_fetch.len(), all_installed_kits.len());
 
-    // t-box refresh: kit vocab may have changed.
-    reload_ontology_graph()?;
     git_lex::context::refresh(&root);
     Ok(())
 }
@@ -790,17 +865,6 @@ fn converge_ontology_mirror(root: &Path) {
     }
 }
 
-/// t-box reload: installed kit ontologies → the persistent ontology graph
-/// (it stays put across syncs). ONE helper for the three lifecycle moments
-/// that change kit vocab — init, kit-add, kit-update; the block used to be
-/// tripled verbatim (review #11).
-pub(crate) fn reload_ontology_graph() -> Outcome {
-    let store = open_or_create_store()?;
-    let n = git_lex::nquad::load_ontology_graph(&store);
-    println!("Ontology graph: {} kit ttl file(s) loaded", n);
-    Ok(())
-}
-
 // ─── kit-add ─────────────────────────────────────────────────────
 
 /// Add an optional kit to the repo. Validates `scope: optional`, installs
@@ -905,8 +969,6 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
 
     println!("Kit '{}' added.", canonical_spec);
 
-    // t-box: the new kit's ontology joins the persistent ontology graph.
-    reload_ontology_graph()?;
     git_lex::context::refresh(&root);
     Ok(())
 }
@@ -1012,7 +1074,6 @@ pub(crate) fn cmd_kit_remove(kit_spec: String, force: bool) -> Outcome {
         }
     regenerate_installed_kits(&root, None)?;
     harness::run_substrate_setup(&root, None)?;
-    reload_ontology_graph()?;
 
     println!("Kit '{}' removed.", canonical_spec);
     git_lex::context::refresh(&root);
@@ -1110,7 +1171,7 @@ mod engine_gitignore_tests {
         let lines = block_lines(&got);
         assert_eq!(
             lines,
-            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/"]
+            vec!["_ignore/", ".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
         // .weave/ retired 2026-08-04 (Rob; fleet swept clean first) — a
         // re-emitted block must NOT reintroduce it.
@@ -1225,7 +1286,7 @@ mod engine_gitignore_tests {
         let lines = block_lines(&got);
         assert_eq!(
             lines,
-            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/"]
+            vec!["_ignore/", ".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
         assert!(!got.contains(".weave/"), "retired entry must be dropped on rewrite");
         assert!(got.contains("keepme/"), "content before the block is preserved");
@@ -1242,7 +1303,7 @@ mod engine_gitignore_tests {
         let lines = block_lines(&got);
         assert_eq!(
             lines,
-            vec![".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/"]
+            vec!["_ignore/", ".lex/_ignore/", ".pool/", ".copia/", ".horae/", ".ravel/_ignore/", ".pan/_ignore/", ".punctum/_ignore/"]
         );
         assert!(!got.contains(".weave/"));
         assert_eq!(got.matches(ENGINE_GITIGNORE_BEGIN).count(), 1);
@@ -1325,9 +1386,12 @@ mod update_scope_tests {
         let rebuild = collect_kits_for_update(&root, None).unwrap();
         assert!(rebuild.len() >= 3, "expected base+soul+copia, got {:?}", rebuild);
 
-        // Narrowing to one kit narrows fetching...
+        // Naming a kit refreshes every installed kit, so the kits stay in
+        // step with the base kit they all build on...
         let fetch = collect_kits_for_update(&root, Some("repolex-ai/git-lex-kit-copia")).unwrap();
-        assert_eq!(fetch.len(), 1, "fetch scope should narrow: {:?}", fetch);
+        assert_eq!(fetch, rebuild, "naming one kit refreshes them all");
+        // ...and a kit that is not installed is still refused.
+        assert!(collect_kits_for_update(&root, Some("repolex-ai/git-lex-kit-nope")).is_err());
 
         // ...and the rebuild scope, taken the way cmd_kit_update takes it,
         // is unchanged and still covers every installed kit.

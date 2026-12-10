@@ -18,6 +18,9 @@ pub mod export_spine;
 pub mod context;
 pub mod spo_events;
 pub mod soul_md;
+pub mod identity;
+pub mod stored_query;
+pub mod query_params;
 
 use oxigraph::store::Store;
 use std::fs;
@@ -88,7 +91,12 @@ pub fn find_git_root() -> Option<PathBuf> {
         return hit.clone();
     }
     let found = git_root_uncached();
-    memo.lock().unwrap().insert(cwd, found.clone());
+    // Only a root that was found is remembered. "Not a repository" can stop
+    // being true while this process runs: `git lex init` asks first and
+    // runs `git init` after.
+    if found.is_some() {
+        memo.lock().unwrap().insert(cwd, found.clone());
+    }
     found
 }
 
@@ -305,18 +313,199 @@ pub fn eval_query_union<'a>(
 /// handler it once attached is gone (cross-store questions are syrinxd's,
 /// goodlux 2026-09-22). Kept so callers that know their root keep saying so.
 pub fn eval_query_union_at<'a>(
-    _root: Option<&std::path::Path>,
+    root: Option<&std::path::Path>,
     store: &'a Store,
     q: &str,
 ) -> Result<oxigraph::sparql::QueryResults<'a>, W3cQueryError> {
-    let mut parsed = oxigraph::sparql::SparqlEvaluator::new()
+    public_query(root, store, q)
+}
+
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+/// The class of a graph a query with no GRAPH sees, and of a graph that
+/// holds an ontology (git-lex.ttl 0.22.0; each sits under the base class of
+/// the same meaning in subtexture.ttl 0.6.0).
+pub const CURRENT_GRAPH_CLASS: &str = "https://repolex.ai/ontology/git-lex/CurrentGraph";
+pub const ONTOLOGY_GRAPH_CLASS: &str = "https://repolex.ai/ontology/git-lex/OntologyGraph";
+pub const NAMED_GRAPH_CLASS: &str = "https://repolex.ai/ontology/git-lex/NamedGraph";
+
+/// The graphs this store describes as being of `class`: the subjects typed
+/// with it in the store's unnamed graph, which holds one description per
+/// named graph and nothing else.
+pub fn described_graphs(store: &Store, class: &str) -> Vec<oxigraph::model::NamedNode> {
+    use oxigraph::model::{GraphNameRef, NamedNodeRef, NamedOrBlankNode};
+    store
+        .quads_for_pattern(
+            None,
+            Some(NamedNodeRef::new_unchecked(RDF_TYPE)),
+            Some(NamedNodeRef::new_unchecked(class).into()),
+            Some(GraphNameRef::DefaultGraph),
+        )
+        .filter_map(|q| match q.ok()?.subject {
+            NamedOrBlankNode::NamedNode(n) => Some(n),
+            _ => None,
+        })
+        .collect()
+}
+
+/// May this caller read this store? Asked by gitlexd before it runs an
+/// outside query (tessera does the checking; goodlux, 2026-11-19).
+///
+/// - The store's own agent always may. It is known by its first commit,
+///   which no change of address moves.
+/// - Otherwise the store's own description decides: the owner and the
+///   visibility written on its current graph in the unnamed graph, and
+///   whoever it is shared with. No visibility means private. The person the
+///   machine belongs to may read every store.
+/// - A store written before graphs were described says nothing, so it is
+///   private: its own agent and the machine's owner.
+pub fn may_read_store(
+    caller: Option<&tessera::Caller>,
+    store_genesis: &str,
+    store: &Store,
+    machine_owner: Option<&tessera::Owner>,
+) -> Result<(), tessera::Denial> {
+    use oxigraph::model::{GraphNameRef, NamedNodeRef, Term};
+    if caller.is_some_and(|c| c.genesis == store_genesis) {
+        return Ok(());
+    }
+    let described = described_graphs(store, CURRENT_GRAPH_CLASS).into_iter().next().or_else(|| described_graphs(store, NAMED_GRAPH_CLASS).into_iter().next());
+    let said = |property: &str| -> Vec<String> {
+        let Some(graph) = &described else { return Vec::new() };
+        store
+            .quads_for_pattern(
+                Some(graph.as_ref().into()),
+                Some(NamedNodeRef::new_unchecked(&format!("{PLATFORM_ROOT}ontology/git-lex/{property}"))),
+                None,
+                Some(GraphNameRef::DefaultGraph),
+            )
+            .filter_map(|q| match q.ok()?.object {
+                Term::NamedNode(n) => Some(n.into_string()),
+                Term::Literal(l) => Some(l.value().to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let (owner, visibility, readable_by) = (said("owner"), said("visibility"), said("readableBy"));
+    let readable_by: Vec<&str> = readable_by.iter().map(String::as_str).collect();
+    let policy = tessera::GraphAccess {
+        owner: owner.first().map(String::as_str),
+        // A word that is not one of the three is read as the strictest.
+        visibility: tessera::Visibility::parse(visibility.first().map(String::as_str)).unwrap_or(tessera::Visibility::Private),
+        readable_by: &readable_by,
+    };
+    tessera::check_read(caller, &policy, machine_owner)
+}
+
+/// The ontology index for a repo's installed kits, kept while the files it
+/// was built from are unchanged. It is built from the ontology alone, never
+/// from what a store holds.
+fn ontology_index(root: &std::path::Path) -> Result<std::sync::Arc<calamus::Index>, String> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    type Stamp = Vec<(PathBuf, u64, Option<std::time::SystemTime>)>;
+    static MEMO: OnceLock<Mutex<std::collections::HashMap<PathBuf, (Stamp, Arc<calamus::Index>)>>> = OnceLock::new();
+    let files = installed_vocabulary_ttls(root);
+    let stamp: Stamp = files
+        .iter()
+        .map(|f| {
+            let m = fs::metadata(f).ok();
+            (f.clone(), m.as_ref().map_or(0, |m| m.len()), m.and_then(|m| m.modified().ok()))
+        })
+        .collect();
+    let memo = MEMO.get_or_init(|| Mutex::new(std::collections::HashMap::new()));
+    if let Some((seen, index)) = memo.lock().unwrap().get(root)
+        && *seen == stamp
+    {
+        return Ok(Arc::clone(index));
+    }
+    let texts: Vec<String> = files.iter().filter_map(|f| fs::read_to_string(f).ok()).collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let index = Arc::new(
+        calamus::Index::from_turtle(&refs, &[SUBTEXTURE_NS]).map_err(|e| format!("the installed ontology does not load: {}", e.0))?,
+    );
+    memo.lock().unwrap().insert(root.to_path_buf(), (stamp, Arc::clone(&index)));
+    Ok(index)
+}
+
+/// An address in the query written the way it was before stores had a squad
+/// and a name: straight under the platform root, in git-lex's own names or
+/// an installed kit's. In a store that has a root of its own such an address
+/// matches nothing, and saying so beats an empty answer.
+fn old_address_in(root: &std::path::Path, base: &str, printed: &str) -> Option<String> {
+    if base == PLATFORM_ROOT {
+        return None;
+    }
+    let mut namespaces: Vec<String> = installed_kit_specs(root).iter().map(|k| resolve_kit_spec(k).2).collect();
+    namespaces.push("git-lex".to_string());
+    let opener = format!("<{PLATFORM_ROOT}");
+    printed.match_indices(&opener).find_map(|(at, _)| {
+        let address = printed[at + 1..].split('>').next()?;
+        let first = address[PLATFORM_ROOT.len()..].split('/').next()?;
+        namespaces.iter().any(|n| n == first).then(|| address.to_string())
+    })
+}
+
+/// The shared layer of names that no store holds; a query may use them and
+/// the rewrite asks for each engine's own spelling.
+pub const SUBTEXTURE_NS: &str = "https://repolex.ai/ontology/subtexture/";
+
+/// Run a query that came from outside git-lex: `git lex query`, a saved
+/// query, gitlexd's HTTP route. git-lex's own working queries do not come
+/// through here.
+///
+/// 1. It is parsed with the store's root as its base, so `<soul/Note/x>` and
+///    `GRAPH <git-lex/NamedGraph/now>` mean "in the store being asked".
+/// 2. calamus rewrites shared (`subtexture:`) names to the spellings the
+///    ontology declares for them. Inside a graph the store describes as
+///    holding an ontology, the query is left as written.
+/// 3. A pattern with no GRAPH sees the unnamed graph, where the store
+///    describes its graphs, plus every graph described as a current graph
+///    (goodlux, 2026-11-19). History, the git layer and the ontology are
+///    read by naming their graph. A store written before graphs were
+///    described has no such description, and there the pattern sees every
+///    graph, as it did.
+/// 4. No SERVICE call leaves the machine (see `service_hint`).
+pub fn public_query<'a>(
+    root: Option<&std::path::Path>,
+    store: &'a Store,
+    q: &str,
+) -> Result<oxigraph::sparql::QueryResults<'a>, W3cQueryError> {
+    let base = root.map_or_else(|| PLATFORM_ROOT.to_string(), store_root_at);
+    let mut query = spargebra::SparqlParser::new()
+        .with_base_iri(&base)
+        .map_err(|e| W3cQueryError::Parse(format!("the store's address {base} is not usable: {e}")))?
         .parse_query(q)
         .map_err(|e| W3cQueryError::Parse(e.to_string()))?;
-    parsed.dataset_mut().set_default_graph_as_union();
-    parsed
-        .on_store(store)
-        .execute()
-        .map_err(|e| W3cQueryError::Eval(e.to_string()))
+    if let Some(root) = root {
+        if let Some(old) = old_address_in(root, &base, &query.to_string()) {
+            let short = old.strip_prefix(PLATFORM_ROOT).unwrap_or(&old);
+            return Err(W3cQueryError::Parse(format!(
+                "This query names <{old}>. Addresses in this store now begin {base}, so that address is in no graph here. \
+                 Write it short, <{short}>: a short address is read as being in the store that is asked."
+            )));
+        }
+        let index = ontology_index(root).map_err(W3cQueryError::Eval)?;
+        let options = calamus::Options {
+            ontology_graph_prefixes: vec![format!("{PLATFORM_ROOT}ontology/")],
+            ontology_graphs: described_graphs(store, ONTOLOGY_GRAPH_CLASS).into_iter().map(|g| g.into_string()).collect(),
+        };
+        let report = calamus::rewrite(&mut query, &index, &options).map_err(|e| W3cQueryError::Parse(e.0))?;
+        for name in &report.left_as_written {
+            eprintln!(
+                "note: {} is a shared name that no store holds, and inside FILTER or BIND it is compared as written, so it will match nothing. Use it in a pattern, or write the stored spelling.",
+                name.as_str()
+            );
+        }
+    }
+    let mut prepared = oxigraph::sparql::SparqlEvaluator::new().without_default_http_service_handler().for_query(query);
+    let current = described_graphs(store, CURRENT_GRAPH_CLASS);
+    if current.is_empty() {
+        prepared.dataset_mut().set_default_graph_as_union();
+    } else {
+        let mut view = vec![oxigraph::model::GraphName::DefaultGraph];
+        view.extend(current.into_iter().map(oxigraph::model::GraphName::from));
+        prepared.dataset_mut().set_default_graph(view);
+    }
+    prepared.on_store(store).execute().map_err(|e| W3cQueryError::Eval(service_hint(e.to_string())))
 }
 
 
@@ -355,6 +544,15 @@ pub struct RepoYml {
     /// this.
     #[serde(default)]
     pub dev_history_horizon: Option<String>,
+    /// Which store this is (goodlux, 2026-11-19): the squad it belongs to,
+    /// its one-word name, and `private`, `shared` or `public`. In a soul repo the
+    /// username is the one SOUL.md declares, kept in step at kit-update.
+    #[serde(default)]
+    pub squad: Option<String>,
+    #[serde(default)]
+    pub username: Option<String>,
+    #[serde(default)]
+    pub visibility: Option<String>,
     #[serde(default)]
     pub optional_kits: Vec<String>,
     #[serde(default)]
@@ -440,6 +638,9 @@ impl RepoYml {
         put("agent_email", &self.agent_email);
         put("first_commit", &self.first_commit);
         put("genesis_sha", &self.genesis_sha);
+        put("squad", &self.squad);
+        put("username", &self.username);
+        put("visibility", &self.visibility);
         for (k, v) in &self.extra {
             let s = match v {
                 serde_yaml::Value::String(s) => s.clone(),
@@ -651,6 +852,25 @@ pub fn conventional_kit_namespace(short: &str) -> String {
 ///   2. else the repo.yml `name:`, slugified — kit-less repos get their
 ///      own namespace instead of being wrongly stamped `soul`;
 ///   3. else `repo` — a last-resort constant so IRIs stay valid.
+/// The address every instance and graph in this repo's store sits under
+/// (goodlux, 2026-11-19): `https://repolex.ai/{squad}/{store}/` when
+/// `.lex/repo.yml` names both, where the store name is the username for a
+/// soul's store. A repo that names neither is a plain repo of markdown and
+/// keeps `https://repolex.ai/`. Ontology addresses never carry it.
+pub fn store_root_at(root: &std::path::Path) -> String {
+    let y = RepoYml::load(root);
+    match (y.squad.as_deref(), y.username.as_deref()) {
+        (Some(squad), Some(user)) if identity::valid_username(squad) && identity::valid_store_name(user) => {
+            format!("{PLATFORM_ROOT}{squad}/{user}/")
+        }
+        _ => PLATFORM_ROOT.to_string(),
+    }
+}
+
+/// Where every address begins, and where the ontology lives
+/// (`https://repolex.ai/ontology/...`).
+pub const PLATFORM_ROOT: &str = "https://repolex.ai/";
+
 pub fn resource_base_at(root: &std::path::Path) -> String {
     let y = RepoYml::load(root);
     let ns = y
@@ -658,7 +878,7 @@ pub fn resource_base_at(root: &std::path::Path) -> String {
         .map(|k| resolve_kit_spec(&k).2)
         .or_else(|| y.name.as_deref().map(slugify_ns).filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "repo".to_string());
-    format!("https://repolex.ai/{ns}")
+    format!("{}{ns}", store_root_at(root))
 }
 
 /// Slugify a repo name into a namespace segment: lowercase, spaces → `-`,
@@ -1036,6 +1256,16 @@ pub const BASE_KIT: &str = "repolex-ai/git-lex-kit-base";
 /// other kit's folder is its short name (`soul`, `copia`).
 pub const BASE_ONTOLOGY_FOLDER: &str = "git-lex";
 
+/// The second folder the base kit ships: the Subtexture base ontology, shared
+/// word for word with Pan and ravel (goodlux, 2026-11-16). git-lex's own terms
+/// are declared in `git-lex/` as subclasses and equivalents of these, and
+/// git-lex keeps writing its own spellings. A repo whose base kit predates
+/// the folder simply has none, and nothing changes for it.
+pub const SUBTEXTURE_ONTOLOGY_FOLDER: &str = "subtexture";
+
+/// Every ontology folder the base kit owns.
+pub const BASE_ONTOLOGY_FOLDERS: [&str; 2] = [BASE_ONTOLOGY_FOLDER, SUBTEXTURE_ONTOLOGY_FOLDER];
+
 /// Which kits are installed in this repo. `.lex/repo.yml` is the ONLY answer
 /// (goodlux, 2026-09-16, issue #17): the base kit, then `kit:`, then
 /// `optional_kits:` sorted. What happens to sit on disk is never consulted.
@@ -1065,8 +1295,12 @@ pub fn installed_ontology_dirs(root: &std::path::Path) -> Vec<(String, PathBuf)>
     let ont_root = crate::layout::ontology_dir(root);
     let mut out: Vec<(String, PathBuf)> = installed_kit_specs(root)
         .iter()
-        .map(|spec| {
-            if spec == BASE_KIT { BASE_ONTOLOGY_FOLDER.to_string() } else { resolve_kit_spec(spec).2 }
+        .flat_map(|spec| {
+            if spec == BASE_KIT {
+                BASE_ONTOLOGY_FOLDERS.iter().map(|f| f.to_string()).collect()
+            } else {
+                vec![resolve_kit_spec(spec).2]
+            }
         })
         .map(|name| (name.clone(), ont_root.join(&name)))
         .filter(|(_, dir)| dir.is_dir())
@@ -1087,7 +1321,7 @@ pub fn installed_kit_ontology_dir(root: &std::path::Path, kit: &str) -> Option<P
 /// Does repo.yml list this kit (spec or short name) as installed?
 pub fn is_kit_installed(root: &std::path::Path, kit: &str) -> bool {
     let (_, _, short) = resolve_kit_spec(kit);
-    short == BASE_ONTOLOGY_FOLDER
+    BASE_ONTOLOGY_FOLDERS.contains(&short.as_str())
         || installed_kit_specs(root).iter().any(|k| resolve_kit_spec(k).2 == short)
 }
 
@@ -1347,6 +1581,7 @@ pub fn prefix_bindings_at(root: Option<&std::path::Path>) -> Vec<(String, String
         ("git2:".to_string(), "https://repolex.ai/ontology/git-lex/git2/".to_string()),
         ("md:".to_string(), "https://repolex.ai/ontology/git-lex/md/".to_string()),
         ("fm:".to_string(), "https://repolex.ai/ontology/git-lex/fm/".to_string()),
+        ("subtexture:".to_string(), "https://repolex.ai/ontology/subtexture/".to_string()),
         ("rdf:".to_string(), "http://www.w3.org/1999/02/22-rdf-syntax-ns#".to_string()),
         ("rdfs:".to_string(), "http://www.w3.org/2000/01/rdf-schema#".to_string()),
         ("owl:".to_string(), "http://www.w3.org/2002/07/owl#".to_string()),
@@ -1511,20 +1746,20 @@ fn w3c_query_with(
     union: bool,
 ) -> Result<W3cQueryOutcome, W3cQueryError> {
     let prefixed = add_prefixes_at(root, query);
-    // No SERVICE calls: oxigraph would otherwise send a SERVICE pattern over
-    // HTTP to whatever IRI the query names. A soul's query never leaves the
-    // machine; a cross-store question is syrinxd's (service_hint below).
-    let mut parsed = oxigraph::sparql::SparqlEvaluator::new()
-        .without_default_http_service_handler()
-        .parse_query(&prefixed)
-        .map_err(|e| W3cQueryError::Parse(e.to_string()))?;
-    if union {
-        parsed.dataset_mut().set_default_graph_as_union();
-    }
-    let results = parsed
-        .on_store(store)
-        .execute()
-        .map_err(|e| W3cQueryError::Eval(service_hint(e.to_string())))?;
+    let results = if union {
+        // What gitlexd serves: the public view (see `public_query`).
+        public_query(root, store, &prefixed)?
+    } else {
+        // No SERVICE calls: oxigraph would otherwise send a SERVICE pattern
+        // over HTTP to whatever IRI the query names.
+        oxigraph::sparql::SparqlEvaluator::new()
+            .without_default_http_service_handler()
+            .parse_query(&prefixed)
+            .map_err(|e| W3cQueryError::Parse(e.to_string()))?
+            .on_store(store)
+            .execute()
+            .map_err(|e| W3cQueryError::Eval(service_hint(e.to_string())))?
+    };
     // Evaluation is lazy: a failure (a SERVICE, say) surfaces while the
     // rows are read, so the hint is applied on that path too.
     match results {
@@ -1548,9 +1783,12 @@ fn w3c_query_with(
 
 /// A query that names a SERVICE is asking to cross stores. git-lex no longer
 /// evaluates other stores in process; the one line says where that went.
-fn service_hint(e: String) -> String {
+pub fn service_hint(e: String) -> String {
     if e.to_ascii_lowercase().contains("service") {
-        format!("{e} — git-lex answers for its own store only; a query across stores (pan, ravel) goes to syrinxd")
+        format!(
+            "{e} — git-lex answers for its own store only; a query across stores (pan, ravel) goes to Syrinx: \
+             `syrinx query '<soul/Query/name>'` runs a stored one"
+        )
     } else {
         e
     }
@@ -1715,10 +1953,25 @@ mod service_tests {
             match outcome {
                 Err(W3cQueryError::Eval(e)) => {
                     assert!(e.contains("not supported"), "{e}");
-                    assert!(e.contains("syrinxd"), "{e}");
+                    assert!(e.contains("Syrinx"), "{e}");
                 }
                 other => panic!("expected an evaluation error, got {:?}", other.is_ok()),
             }
+        }
+        // `git lex direct` runs through this one: it refuses the same way,
+        // and never sends the pattern over HTTP.
+        let direct = eval_query_union_at(None, &store, q).and_then(|r| match r {
+            oxigraph::sparql::QueryResults::Solutions(rows) => {
+                for row in rows {
+                    row.map_err(|e| W3cQueryError::Eval(service_hint(e.to_string())))?;
+                }
+                Ok(())
+            }
+            _ => Ok(()),
+        });
+        match direct {
+            Err(W3cQueryError::Eval(e)) => assert!(e.contains("not supported") && e.contains("Syrinx"), "{e}"),
+            other => panic!("expected an evaluation error, got {:?}", other.is_ok()),
         }
     }
 }
@@ -2064,6 +2317,16 @@ mod installed_kits_tests {
         fs::create_dir_all(root.join(".lex/ontology/stray")).unwrap();
         let names: Vec<String> = installed_ontology_dirs(&root).into_iter().map(|(n, _)| n).collect();
         assert_eq!(names, vec!["git-lex"]);
+        assert!(installed_kit_ontology_dir(&root, "subtexture").is_none());
+
+        // The base kit's second folder is read once it is on disk, with no
+        // line in repo.yml: it belongs to the base kit.
+        fs::create_dir_all(root.join(".lex/ontology/subtexture")).unwrap();
+        fs::write(root.join(".lex/ontology/subtexture/subtexture.ttl"), "").unwrap();
+        let names: Vec<String> = installed_ontology_dirs(&root).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, vec!["git-lex", "subtexture"]);
+        assert!(installed_kit_ontology_dir(&root, "subtexture").is_some());
+        assert!(installed_ontology_files(&root).iter().any(|p| p.ends_with("subtexture/subtexture.ttl")));
         let _ = fs::remove_dir_all(&root);
     }
 }
@@ -2154,3 +2417,194 @@ mod lex_repo_check_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod store_root_and_public_view_tests {
+    use super::*;
+    use oxigraph::io::RdfFormat;
+
+    fn repo(tag: &str, yml: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("glx-root-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join(".lex")).unwrap();
+        fs::write(layout::repo_yml(&d), yml).unwrap();
+        d
+    }
+
+    #[test]
+    fn a_store_with_a_squad_and_a_name_has_a_root_of_its_own() {
+        let named = repo("named", "name: W4R3Z\nsquad: 7r1pl3f0rc3\nusername: w4r3z\n");
+        assert_eq!(store_root_at(&named), "https://repolex.ai/7r1pl3f0rc3/w4r3z/");
+        // A plain repo of markdown, and one with half a name or an unusable
+        // one, keep the platform root.
+        // A plain repository is stored under `default` and its folder name,
+        // dashes and all; an agent's reserved words do not apply to a store.
+        for (store, root) in [("repolex-development-docs", "https://repolex.ai/default/repolex-development-docs/"), ("subtexture", "https://repolex.ai/default/subtexture/")] {
+            let yml = format!("name: x\nsquad: default\nusername: {store}\n");
+            assert_eq!(store_root_at(&repo("folder", &yml)), root);
+        }
+        for yml in ["name: docs\n", "name: x\nusername: w4r3z\n", "name: x\nsquad: default\nusername: -docs\n", "name: x\nsquad: default\nusername: abc123\n", "name: x\nsquad: 7r1pl3f0rc3\nusername: W4R3Z\n", "name: x\nsquad: ontology\nusername: w4r3z\n"] {
+            assert_eq!(store_root_at(&repo("plain", yml)), PLATFORM_ROOT, "{yml}");
+        }
+    }
+
+    fn rows(root: Option<&std::path::Path>, store: &Store, q: &str) -> usize {
+        match public_query(root, store, q).unwrap() {
+            oxigraph::sparql::QueryResults::Solutions(s) => s.map(|r| r.unwrap()).count(),
+            _ => panic!("not a SELECT"),
+        }
+    }
+
+    /// A query with no GRAPH sees the graphs the store describes as current,
+    /// plus the descriptions themselves. History is read by naming its graph,
+    /// and a store that describes nothing is read whole, as before.
+    #[test]
+    fn a_query_with_no_graph_sees_the_current_graphs_and_the_descriptions() {
+        let store = Store::new().unwrap();
+        let data = "\
+<https://repolex.ai/soul/Note/a> <https://ex/title> \"now\" <https://repolex.ai/git-lex/NamedGraph/now> .\n\
+<https://repolex.ai/soul/Note/a> <https://ex/title> \"then\" <https://repolex.ai/git-lex/LexHistoryGraph> .\n";
+        store.load_from_slice(RdfFormat::NQuads, data.as_bytes()).unwrap();
+        let titles = "SELECT ?t WHERE { ?s <https://ex/title> ?t }";
+        assert_eq!(rows(None, &store, titles), 2, "nothing described: every graph");
+
+        let described = format!(
+            "<https://repolex.ai/git-lex/NamedGraph/now> <{RDF_TYPE}> <{CURRENT_GRAPH_CLASS}> .\n\
+             <https://repolex.ai/git-lex/NamedGraph/now> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n\
+             <https://repolex.ai/git-lex/LexHistoryGraph> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n"
+        );
+        store.load_from_slice(RdfFormat::NQuads, described.as_bytes()).unwrap();
+        assert_eq!(rows(None, &store, titles), 1, "the current graph only");
+        assert_eq!(rows(None, &store, &format!("SELECT ?g WHERE {{ ?g a <{NAMED_GRAPH_CLASS}> }}")), 2, "the descriptions are in view");
+        // Named in full or short, a graph is read whatever it is.
+        assert_eq!(rows(None, &store, "SELECT ?t WHERE { GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?s <https://ex/title> ?t } }"), 1);
+        assert_eq!(rows(None, &store, "SELECT ?t WHERE { GRAPH <git-lex/LexHistoryGraph> { <soul/Note/a> <https://ex/title> ?t } }"), 1);
+        assert_eq!(described_graphs(&store, CURRENT_GRAPH_CLASS).len(), 1);
+    }
+
+    /// In a store with a root of its own, an address written the old way is
+    /// in no graph. The query is refused with the short form to write.
+    #[test]
+    fn an_address_written_the_old_way_is_refused_and_the_short_form_named() {
+        let root = repo("old", "name: W4R3Z\nsquad: 7r1pl3f0rc3\nusername: w4r3z\n");
+        let store = Store::new().unwrap();
+        let mine = "<https://repolex.ai/7r1pl3f0rc3/w4r3z/soul/Note/a> <https://ex/title> \"now\" <https://repolex.ai/7r1pl3f0rc3/w4r3z/git-lex/NamedGraph/now> .\n";
+        store.load_from_slice(RdfFormat::NQuads, mine.as_bytes()).unwrap();
+        assert_eq!(rows(Some(&root), &store, "SELECT ?t WHERE { GRAPH <git-lex/NamedGraph/now> { <soul/Note/a> <https://ex/title> ?t } }"), 1);
+        let Err(W3cQueryError::Parse(why)) =
+            public_query(Some(&root), &store, "SELECT ?t WHERE { GRAPH <https://repolex.ai/git-lex/NamedGraph/now> { ?s ?p ?t } }")
+        else {
+            panic!("an old address must be refused");
+        };
+        assert!(why.contains("<git-lex/NamedGraph/now>") && why.contains("https://repolex.ai/7r1pl3f0rc3/w4r3z/"), "{why}");
+        // Ontology names are not instance addresses and are left alone.
+        assert_eq!(rows(Some(&root), &store, "SELECT ?s WHERE { ?s a <https://repolex.ai/ontology/git-lex/Thing> }"), 0);
+        // The stored one-line form of a saved query keeps addresses short.
+        let line = stored_query::canonical_sparql(Some(&root), "SELECT ?t WHERE {\n  GRAPH <git-lex/NamedGraph/now> { <soul/Note/a> <https://ex/title> ?t } # c\n}").unwrap();
+        assert!(line.contains("GRAPH <git-lex/NamedGraph/now>") && line.contains("<soul/Note/a>") && !line.contains("7r1pl3f0rc3"), "{line}");
+    }
+
+    /// Run by hand against a store built elsewhere:
+    /// GITLEX_TRIAL_ROOT=<repo> GITLEX_TRIAL_STORE=<dir> GITLEX_TRIAL_QUERY=<sparql>
+    #[test]
+    fn trial_query_against_a_store_named_in_the_environment() {
+        let (Ok(root), Ok(dir), Ok(q)) = (std::env::var("GITLEX_TRIAL_ROOT"), std::env::var("GITLEX_TRIAL_STORE"), std::env::var("GITLEX_TRIAL_QUERY")) else {
+            return;
+        };
+        let store = Store::open_read_only(&dir).unwrap();
+        let root = PathBuf::from(root);
+        match w3c_query_union_at(Some(&root), &store, &q) {
+            Ok(W3cQueryOutcome::Solutions(v)) => {
+                let rows = v["results"]["bindings"].as_array().cloned().unwrap_or_default();
+                println!("TRIAL rows: {}", rows.len());
+                for r in rows.iter().take(8) {
+                    println!("TRIAL {}", r.as_object().unwrap().iter().map(|(k, v)| format!("{k}={}", v["value"].as_str().unwrap_or("?"))).collect::<Vec<_>>().join("  "));
+                }
+            }
+            Ok(_) => println!("TRIAL other result"),
+            Err(W3cQueryError::Parse(e)) | Err(W3cQueryError::Eval(e)) => println!("TRIAL refused: {e}"),
+        }
+    }
+}
+
+#[cfg(test)]
+mod may_read_store_tests {
+    use super::*;
+    use oxigraph::io::RdfFormat;
+
+    fn caller(genesis: &str, subject: &str, squad: Option<&str>) -> tessera::Caller {
+        tessera::Caller {
+            subject: subject.into(),
+            genesis: genesis.into(),
+            username: None,
+            squad: squad.map(str::to_string),
+            actor: None,
+            scope: None,
+            expires: u64::MAX,
+        }
+    }
+
+    const MINE: &str = "1111111111111111111111111111111111111111";
+    const THEIRS: &str = "2222222222222222222222222222222222222222";
+    const NOW: &str = "https://repolex.ai/sq/me/git-lex/NamedGraph/now";
+    const ME: &str = "https://repolex.ai/sq/me/soul/Soul/me";
+
+    fn store(visibility: Option<&str>, readable_by: Option<&str>) -> Store {
+        let store = Store::new().unwrap();
+        let mut nq = format!(
+            "<{NOW}> <{RDF_TYPE}> <{CURRENT_GRAPH_CLASS}> .\n<{NOW}> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n<{NOW}> <https://repolex.ai/ontology/git-lex/owner> <{ME}> .\n"
+        );
+        if let Some(v) = visibility {
+            nq.push_str(&format!("<{NOW}> <https://repolex.ai/ontology/git-lex/visibility> \"{v}\" .\n"));
+        }
+        if let Some(r) = readable_by {
+            nq.push_str(&format!("<{NOW}> <https://repolex.ai/ontology/git-lex/readableBy> <{r}> .\n"));
+        }
+        store.load_from_slice(RdfFormat::NQuads, nq.as_bytes()).unwrap();
+        store
+    }
+
+    /// A store answers its own agent, the machine's owner, and whoever its
+    /// description lets in. Nothing said means private.
+    #[test]
+    fn a_store_answers_its_own_agent_and_whoever_its_description_lets_in() {
+        let me = caller(MINE, ME, Some("sq"));
+        let other = caller(THEIRS, "https://repolex.ai/sq/them/soul/Soul/them", Some("sq"));
+        let stranger = caller(THEIRS, "https://repolex.ai/elsewhere/x/soul/Soul/x", Some("elsewhere"));
+        let person = tessera::Owner { owner: "https://repolex.ai/sq/person/soul/Soul/person".into(), genesis: THEIRS.into(), since: 0 };
+        let status = |r: Result<(), tessera::Denial>| r.map_err(|d| d.http_status());
+
+        for said in [None, Some("private"), Some("not-a-word")] {
+            let s = store(said, None);
+            assert_eq!(status(may_read_store(Some(&me), MINE, &s, None)), Ok(()), "{said:?}");
+            assert_eq!(status(may_read_store(Some(&other), MINE, &s, None)), Err(403), "{said:?}");
+            assert_eq!(status(may_read_store(None, MINE, &s, None)), Err(401), "{said:?}");
+            // The person the machine belongs to reads every store.
+            assert_eq!(status(may_read_store(Some(&other), MINE, &s, Some(&person))), Ok(()), "{said:?}");
+        }
+        // Its own agent is known by first commit, whatever address it carries.
+        let renamed = caller(MINE, "https://repolex.ai/soul/Soul/old-address", None);
+        assert_eq!(status(may_read_store(Some(&renamed), MINE, &store(None, None), None)), Ok(()));
+
+        let shared = store(Some("shared"), Some("https://repolex.ai/sq"));
+        assert_eq!(status(may_read_store(Some(&other), MINE, &shared, None)), Ok(()), "a squad it is shared with");
+        assert_eq!(status(may_read_store(Some(&stranger), MINE, &shared, None)), Err(403));
+        assert_eq!(status(may_read_store(None, MINE, &store(Some("public"), None), None)), Ok(()));
+
+        // A store with no description at all: its own agent and the owner.
+        let bare = Store::new().unwrap();
+        assert_eq!(status(may_read_store(Some(&me), MINE, &bare, None)), Ok(()));
+        assert_eq!(status(may_read_store(Some(&other), MINE, &bare, None)), Err(403));
+    }
+}
+
+/// Properties whose value git-lex works out, or that only a kit sets. A new
+/// document and a class template carry no line for them: a blank line
+/// there reads as something to fill in (goodlux, 2026-11-22).
+pub const NOT_FOR_THE_WRITER: [&str; 6] =
+    ["fileId", "sparql", "createdDate", "updatedDate", "substrate", "kitManaged"];
+
+/// The commit trailer `git lex save --mechanical` writes. A commit carrying
+/// it reshaped files without changing what any document says, so it does
+/// not move a document's updatedDate.
+pub const MECHANICAL_TRAILER: &str = "Lex-Mechanical";

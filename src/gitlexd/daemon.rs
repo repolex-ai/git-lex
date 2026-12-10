@@ -118,11 +118,6 @@ impl Soul {
     }
 }
 
-pub enum FindError {
-    NotFound,
-    Ambiguous(Vec<String>),
-}
-
 pub struct Daemon {
     /// Every soul held, in registry order. Behind a lock because a soul
     /// registered after start joins on the first request that names it.
@@ -137,7 +132,7 @@ pub struct Daemon {
 
 impl Daemon {
     /// Read the registry and open every registered soul's store. A store
-    /// that fails to open is kept, with the error, so `/souls` shows it.
+    /// that fails to open is kept, with the error, so `/git-lex/stores` shows it.
     pub fn open() -> Result<Daemon, String> {
         let worker_exe = std::env::current_exe().map_err(|e| format!("cannot find my own executable: {e}"))?;
         let log_path = super::log_path();
@@ -274,17 +269,6 @@ impl Daemon {
             && let Some(f) = f.as_mut() {
                 let _ = writeln!(f, "{text}");
             }
-    }
-
-    /// The soul whose genesis hash starts with `prefix`.
-    pub fn find(&self, prefix: &str) -> Result<Arc<Soul>, FindError> {
-        let souls = self.souls.read().unwrap();
-        let hits: Vec<&Arc<Soul>> = souls.iter().filter(|s| s.genesis.starts_with(prefix)).collect();
-        match hits.as_slice() {
-            [one] => Ok(Arc::clone(one)),
-            [] => Err(FindError::NotFound),
-            many => Err(FindError::Ambiguous(many.iter().map(|s| s.genesis.clone()).collect())),
-        }
     }
 
     /// Start the per-soul sync loops and HEAD watchers. The watcher's first
@@ -491,6 +475,7 @@ fn head_sha(root: &Path) -> Option<String> {
 /// catch-up, and a HEAD the nudge already synced asks for nothing.
 async fn watch_loop(d: Arc<Daemon>, soul: Arc<Soul>) {
     let mut last: Option<String> = None;
+    let mut last_root: Option<String> = None;
     loop {
         if soul.gone.load(Ordering::SeqCst) {
             return;
@@ -498,6 +483,19 @@ async fn watch_loop(d: Arc<Daemon>, soul: Arc<Soul>) {
         if !crate::layout::lex_dir(&soul.path).is_dir() {
             d.forget(&soul.genesis).await;
             return;
+        }
+        // The store's root is read from .lex/repo.yml. When it is not the
+        // one the store was built under (the repo just gained a squad and a
+        // name), every query would be read against a root the store does not
+        // hold, so the store is rebuilt without waiting for a commit.
+        let root = crate::store_root_at(&soul.path);
+        if last_root.as_deref() != Some(root.as_str()) {
+            last_root = Some(root.clone());
+            let current = oxigraph::model::NamedNode::new_unchecked(format!("{root}git-lex/NamedGraph/now"));
+            let built_under_it = soul.store.read().await.as_ref().map(|s| s.contains_named_graph(&current).unwrap_or(true));
+            if built_under_it == Some(false) {
+                soul.request_sync();
+            }
         }
         let now = head_sha(&soul.path);
         if now != last {

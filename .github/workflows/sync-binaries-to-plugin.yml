@@ -95,7 +95,7 @@ jobs:
           # host-target binaries up into bin/ at startup, because Claude Code's
           # plugin bin/-PATH augmentation only sees the top-level bin/ dir.
           mkdir -p subtext-mcp/bin/.platforms
-          # Each artifact is plugin-bin-<target>/bin/<target>/{git-lex,git-lex-serve}
+          # Each artifact is plugin-bin-<target>/bin/<target>/{git-lex,gitlexd}
           # (build.yml lays them out in plain bin/<target>/ inside the artifact)
           artifact_dirs=(artifacts/plugin-bin-*)
           if [ ${#artifact_dirs[@]} -eq 0 ]; then
@@ -107,8 +107,8 @@ jobs:
             echo "Syncing target: $target"
             mkdir -p "subtext-mcp/bin/.platforms/$target"
             cp -f "$artifact_dir/bin/$target/git-lex" "subtext-mcp/bin/.platforms/$target/"
-            cp -f "$artifact_dir/bin/$target/git-lex-serve" "subtext-mcp/bin/.platforms/$target/"
-            chmod +x "subtext-mcp/bin/.platforms/$target/git-lex" "subtext-mcp/bin/.platforms/$target/git-lex-serve"
+            cp -f "$artifact_dir/bin/$target/gitlexd" "subtext-mcp/bin/.platforms/$target/"
+            chmod +x "subtext-mcp/bin/.platforms/$target/git-lex" "subtext-mcp/bin/.platforms/$target/gitlexd"
           done
           ls -laR subtext-mcp/bin/
 

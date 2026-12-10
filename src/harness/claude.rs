@@ -54,24 +54,92 @@ pub(crate) fn harness_failure_count() -> usize {
     HARNESS_FAILURES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-fn find_class_dir(root: &Path, class_name: &str) -> Option<PathBuf> {
-    // Check root first (legacy flat layout)
+/// The source files of one class (`Skill`, `Subagent`) across the whole
+/// repository: `<class>/` at the root, then `<Folder>/<class>/` for every
+/// top-level folder in name order (`Copia/Skill/`, `Soul/Skill/`). Every
+/// kit keeps its classes under its own folder, and all of them deploy into
+/// the harness's one flat list (goodlux, 2026-11-22).
+///
+/// `files` is each name held by exactly one file; `clashes` is each name
+/// held by more than one. None when no such folder exists at all, which is
+/// what keeps the prune from arming in a repository with no source of truth.
+pub(super) struct ClassSources {
+    pub files: Vec<(String, PathBuf)>,
+    pub clashes: Vec<(String, Vec<PathBuf>)>,
+}
+
+pub(super) fn class_sources(root: &Path, class_name: &str) -> Option<ClassSources> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
     let flat = root.join(class_name);
-    if flat.exists() && flat.is_dir() {
-        return Some(flat);
+    if flat.is_dir() {
+        dirs.push(flat);
     }
-    // Scan namespace folders
-    let entries = fs::read_dir(root).ok()?;
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !path.is_dir() || name.starts_with('.') { continue; }
-        let candidate = path.join(class_name);
-        if candidate.exists() && candidate.is_dir() {
-            return Some(candidate);
+    let mut folders: Vec<PathBuf> = fs::read_dir(root)
+        .ok()?
+        .filter_map(|e| e.ok())
+        .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
+        .map(|e| e.path().join(class_name))
+        .filter(|candidate| candidate.is_dir())
+        .collect();
+    folders.sort();
+    dirs.extend(folders);
+    if dirs.is_empty() {
+        return None;
+    }
+    let mut by_name: std::collections::BTreeMap<String, Vec<PathBuf>> = std::collections::BTreeMap::new();
+    for dir in &dirs {
+        let mut paths: Vec<PathBuf> = fs::read_dir(dir).map(|es| es.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default();
+        paths.sort();
+        for path in paths {
+            let Some(fname) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if path.is_dir() || !fname.ends_with(".md") || fname.starts_with("__") || fname.starts_with('.') {
+                continue;
+            }
+            by_name.entry(fname.trim_end_matches(".md").to_string()).or_default().push(path);
         }
     }
-    None
+    let (mut files, mut clashes) = (Vec::new(), Vec::new());
+    for (name, mut paths) in by_name {
+        if paths.len() == 1 {
+            files.push((name, paths.remove(0)));
+        } else {
+            clashes.push((name, paths));
+        }
+    }
+    Some(ClassSources { files, clashes })
+}
+
+/// The value of one of a class's frontmatter keys, whichever kit's prefix
+/// the file writes it with: `soul.Skill.skillDescription` in `Soul/Skill/`,
+/// `copia.Skill.skillDescription` in `Copia/Skill/`.
+pub(super) fn class_key(line: &str, class_name: &str, property: &str) -> Option<String> {
+    let (key, value) = line.split_once(':')?;
+    if !key.trim().ends_with(&format!(".{class_name}.{property}")) {
+        return None;
+    }
+    let value = value.trim();
+    Some(value.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(value).to_string())
+}
+
+/// One of a skill's frontmatter values. The property is read under its name
+/// on `git-lex:Skill` (`description`, `invocability`, `allowedTools`,
+/// `argumentHint`) first, and under the older `skill`-prefixed name a file
+/// may still carry when the first is absent (goodlux, 2026-11-22: the
+/// prefix is dropped; files written before that keep working).
+pub(super) fn skill_value(frontmatter: &str, name: &str, older_name: &str) -> Option<String> {
+    let under = |property: &str| frontmatter.lines().find_map(|line| class_key(line.trim(), "Skill", property));
+    under(name).or_else(|| under(older_name))
+}
+
+/// A skill's description as the harness gets it: the description, then the
+/// cue when the file has one. A dash joins them, not a colon, because the
+/// line is written into YAML frontmatter as plain text.
+pub(super) fn with_cue(description: String, cue: Option<String>) -> String {
+    match cue.map(|c| c.trim().to_string()).filter(|c| !c.is_empty() && !c.starts_with('#')) {
+        None => description,
+        Some(cue) if description.is_empty() => cue,
+        Some(cue) => format!("{description} Cue — {cue}"),
+    }
 }
 
 /// Sync all soul documents into Claude Code's harness directories.
@@ -95,15 +163,7 @@ fn sync_skills(root: &Path) {
     let target_dir = root.join(".claude").join("skills");
 
     // Find Skill/ under any namespace folder (e.g., Soul/Skill/)
-    let skill_dir = match find_class_dir(root, "Skill") {
-        Some(d) => d,
-        None => return,
-    };
-
-    let entries = match fs::read_dir(&skill_dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
+    let Some(sources) = class_sources(root, "Skill") else { return };
 
     let mut synced = 0;
     let mut failed = 0;
@@ -112,21 +172,18 @@ fn sync_skills(root: &Path) {
     // from the prune (a read blip is not a deletion).
     let mut source_names: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-
-        if path.is_dir() {
-            continue;
-        }
-        let fname = match path.file_name().and_then(|n| n.to_str()) {
-            Some(n) => n.to_string(),
-            None => continue,
-        };
-        if !fname.ends_with(".md") || fname.starts_with("__") || fname.starts_with('.') {
-            continue;
-        }
-
-        let name = fname.strip_suffix(".md").unwrap();
+    // A name two folders both hold is deployed from neither: the harness
+    // keeps one flat list, so one of them would silently win. Both files are
+    // named, the save reports a failure, and the name is still counted as a
+    // source so a copy already deployed is not pruned.
+    for (name, paths) in &sources.clashes {
+        let files: Vec<String> = paths.iter().map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string()).collect();
+        eprintln!("harness: {name} is the name of more than one file: {}. Rename one; neither is deployed until then.", files.join(", "));
+        failed += 1;
+        source_names.insert(name.clone());
+    }
+    for (name, path) in &sources.files {
+        let name = name.as_str();
         source_names.insert(name.to_string());
         let content = match fs::read_to_string(&path) {
             Ok(c) => c,
@@ -204,35 +261,25 @@ fn sync_skills(root: &Path) {
 fn sync_subagents(root: &Path) {
     let target_dir = root.join(".claude").join("agents");
 
-    let subagent_dir = match find_class_dir(root, "Subagent") {
-        Some(d) => d,
-        None => return,
-    };
-
-    let entries = match fs::read_dir(&subagent_dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
+    let Some(sources) = class_sources(root, "Subagent") else { return };
 
     let mut synced = 0;
     let mut failed = 0;
     let mut source_names: std::collections::HashSet<String> =
         std::collections::HashSet::new();
-    for entry in entries.filter_map(|e| e.ok()) {
-        let path = entry.path();
-
-        if path.is_dir() {
-            continue;
-        }
-        let fname = match path.file_name().and_then(|n| n.to_str()) {
-            Some(n) => n.to_string(),
-            None => continue,
-        };
-        if !fname.ends_with(".md") || fname.starts_with("__") || fname.starts_with('.') {
-            continue;
-        }
-
-        let name = fname.strip_suffix(".md").unwrap();
+    // A name two folders both hold is deployed from neither: the harness
+    // keeps one flat list, so one of them would silently win. Both files are
+    // named, the save reports a failure, and the name is still counted as a
+    // source so a copy already deployed is not pruned.
+    for (name, paths) in &sources.clashes {
+        let files: Vec<String> = paths.iter().map(|p| p.strip_prefix(root).unwrap_or(p).display().to_string()).collect();
+        eprintln!("harness: {name} is the name of more than one file: {}. Rename one; neither is deployed until then.", files.join(", "));
+        failed += 1;
+        source_names.insert(name.clone());
+    }
+    for (name, path) in &sources.files {
+        let name = name.as_str();
+        let fname = format!("{name}.md");
         source_names.insert(name.to_string());
         let content = match fs::read_to_string(&path) {
             Ok(c) => c,
@@ -314,7 +361,7 @@ fn kit_shipped_deploy_names(
 /// (ignored counts as untracked — an ignored file is just as unrecoverable
 /// after deletion)? Only a fully-tracked target may be auto-pruned: its
 /// bytes live in git history, so the prune is a convergence, not a loss.
-fn fully_tracked(root: &Path, path: &Path) -> bool {
+pub(super) fn fully_tracked(root: &Path, path: &Path) -> bool {
     let rel = match path.strip_prefix(root) {
         Ok(r) => r.to_string_lossy().to_string(),
         Err(_) => return false,
@@ -448,17 +495,21 @@ fn transform_skill(content: &str, name: &str) -> String {
     let mut allowed_tools = String::new();
     let mut argument_hint = String::new();
 
-    for line in soul_fm.lines() {
-        let line = line.trim();
-        if let Some(val) = strip_fm_key(line, "soul.Skill.skillDescription") {
-            description = val;
-        } else if let Some(val) = strip_fm_key(line, "soul.Skill.skillInvocability") {
-            invocability = val;
-        } else if let Some(val) = strip_fm_key(line, "soul.Skill.skillAllowedTools") {
-            allowed_tools = val;
-        } else if let Some(val) = strip_fm_key(line, "soul.Skill.skillArgumentHint") {
-            argument_hint = val;
-        }
+    if let Some(val) = skill_value(&soul_fm, "description", "skillDescription") {
+        description = val;
+    }
+    // The cue goes to the harness with the description: the harness offers
+    // a skill from its description alone, and the cue is the line written to
+    // say when the skill is wanted (goodlux, 2026-11-22).
+    description = with_cue(description, skill_value(&soul_fm, "cue", "cue"));
+    if let Some(val) = skill_value(&soul_fm, "invocability", "skillInvocability") {
+        invocability = val;
+    }
+    if let Some(val) = skill_value(&soul_fm, "allowedTools", "skillAllowedTools") {
+        allowed_tools = val;
+    }
+    if let Some(val) = skill_value(&soul_fm, "argumentHint", "skillArgumentHint") {
+        argument_hint = val;
     }
 
     let user_invocable = match invocability.as_str() {
@@ -493,13 +544,13 @@ fn transform_subagent(content: &str, name: &str) -> String {
 
     for line in soul_fm.lines() {
         let line = line.trim();
-        if let Some(val) = strip_fm_key(line, "soul.Subagent.subagentDescription") {
+        if let Some(val) = class_key(line, "Subagent", "subagentDescription") {
             description = val;
-        } else if let Some(val) = strip_fm_key(line, "soul.Subagent.subagentTools") {
+        } else if let Some(val) = class_key(line, "Subagent", "subagentTools") {
             tools = val;
-        } else if let Some(val) = strip_fm_key(line, "soul.Subagent.subagentModel") {
+        } else if let Some(val) = class_key(line, "Subagent", "subagentModel") {
             model = val;
-        } else if let Some(val) = strip_fm_key(line, "soul.Subagent.subagentMaxTurns") {
+        } else if let Some(val) = class_key(line, "Subagent", "subagentMaxTurns") {
             max_turns = val;
         }
     }
@@ -552,16 +603,6 @@ fn split_frontmatter(content: &str) -> (String, String) {
 }
 
 /// Extract a value from a YAML frontmatter line like `key: "value"` or `key: value`.
-fn strip_fm_key(line: &str, key: &str) -> Option<String> {
-    let prefix = format!("{}:", key);
-    if !line.starts_with(&prefix) {
-        return None;
-    }
-    let val = line[prefix.len()..].trim();
-    let val = val.strip_prefix('"').and_then(|v| v.strip_suffix('"')).unwrap_or(val);
-    Some(val.to_string())
-}
-
 /// The canonical set of Claude Code hook event names, per the docs
 /// (https://code.claude.com/docs/en/hooks.md, verified Day 48). A hook file's
 /// event is the segment of its filename BEFORE the first '-' (or the whole stem if
@@ -947,26 +988,48 @@ fn reap_orphan_hook_registrations(settings: &mut serde_json::Value, hooks_dir: &
 /// A `hooks` block or an event list of the wrong shape is an `Err` naming it:
 /// the value is the user's, so it is reported, never replaced.
 fn register_hook_in_settings(settings: &mut serde_json::Value, event: &str, command: &str) -> Result<(), String> {
-    let hook_entry = serde_json::json!({
-        "hooks": [{"type": "command", "command": command}]
-    });
+    let limit = hook_time_limit_secs(event);
+    let mut hook = serde_json::json!({"type": "command", "command": command});
+    if let Some(secs) = limit {
+        hook["timeout"] = serde_json::json!(secs);
+    }
+    let hook_entry = serde_json::json!({ "hooks": [hook] });
 
     let hooks_obj = settings_block(settings, "hooks", r#"an object, like {"Stop": []}"#)?;
     let event_hooks = match hooks_obj.entry(event.to_string()).or_insert_with(|| serde_json::json!([])) {
         serde_json::Value::Array(list) => list,
         other => return Err(wrong_shape_msg(&format!("`hooks.{event}`"), other, "a list, like []")),
     };
-    let already = event_hooks.iter().any(|entry| {
-        entry.get("hooks")
-            .and_then(|h| h.as_array())
-            .map(|arr| arr.iter().any(|h| h.get("command").and_then(|c| c.as_str()) == Some(command)))
-            .unwrap_or(false)
-    });
+    let mut already = false;
+    for registered in event_hooks
+        .iter_mut()
+        .filter_map(|entry| entry.get_mut("hooks").and_then(|h| h.as_array_mut()))
+        .flatten()
+        .filter(|h| h.get("command").and_then(|c| c.as_str()) == Some(command))
+    {
+        already = true;
+        // An entry written before the limit existed gets it now. A limit
+        // someone set by hand is theirs and stays.
+        if let (Some(secs), Some(obj)) = (limit, registered.as_object_mut()) {
+            obj.entry("timeout").or_insert_with(|| serde_json::json!(secs));
+        }
+    }
     if !already {
         event_hooks.push(hook_entry);
     }
     Ok(())
 }
+
+/// Seconds Claude Code is asked to wait for a kit hook on `event`, where its
+/// own default is too short for what the hook does. A session-end hook gets
+/// 1.5 seconds by default and is cancelled after that, which is shorter than a
+/// `git lex save`; the per-hook `timeout` raises it (60 is the most a
+/// session-end hook is given).
+fn hook_time_limit_secs(event: &str) -> Option<u64> {
+    (event == "SessionEnd").then_some(SESSION_END_HOOK_SECS)
+}
+
+const SESSION_END_HOOK_SECS: u64 = 30;
 
 /// The object under `key` in a settings value, created empty when absent.
 /// `Err` when the settings value, or what already sits under `key`, is not an
@@ -1242,6 +1305,30 @@ mod hook_registration_tests {
     }
 
     #[test]
+    fn a_session_end_hook_is_given_time_to_finish_a_save() {
+        // New entry: written with the limit.
+        let mut s = serde_json::json!({});
+        register_hook_in_settings(&mut s, "SessionEnd", "c").unwrap();
+        assert_eq!(s["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 30);
+
+        // An entry from before the limit existed gains it, and is not doubled.
+        let mut s = serde_json::json!({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "c"}]}]}});
+        register_hook_in_settings(&mut s, "SessionEnd", "c").unwrap();
+        assert_eq!(s["hooks"]["SessionEnd"].as_array().unwrap().len(), 1);
+        assert_eq!(s["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 30);
+
+        // A limit set by hand stays.
+        let mut s = serde_json::json!({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "c", "timeout": 55}]}]}});
+        register_hook_in_settings(&mut s, "SessionEnd", "c").unwrap();
+        assert_eq!(s["hooks"]["SessionEnd"][0]["hooks"][0]["timeout"], 55);
+
+        // Other events keep Claude Code's own default.
+        let mut s = serde_json::json!({});
+        register_hook_in_settings(&mut s, "Stop", "c").unwrap();
+        assert!(s["hooks"]["Stop"][0]["hooks"][0].get("timeout").is_none());
+    }
+
+    #[test]
     fn a_well_shaped_settings_value_still_registers_once() {
         let mut s = serde_json::json!({});
         register_hook_in_settings(&mut s, "Stop", "c").unwrap();
@@ -1292,6 +1379,45 @@ mod prune_tests {
     /// kit-shipped survives, tracked orphan is pruned (recoverable),
     /// never-committed orphan is refused (unrecoverable), and a dir
     /// without SKILL.md is not a skill and is never touched.
+    #[test]
+    fn skills_come_from_every_namespace_folder_and_a_shared_name_from_neither() {
+        let root = std::env::temp_dir().join(format!("gitlex-skill-folders-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for (file, body) in [
+            ("Soul/Skill/journal.md", "---\nsoul.Skill.skillDescription: write the day\n---\nbody\n"),
+            ("Copia/Skill/pose.md", "---\ncopia.Skill.skillDescription: strike one\ncopia.Skill.skillInvocability: agent\n---\nbody\n"),
+            ("Soul/Skill/both.md", "---\n---\nsoul\n"),
+            ("Copia/Skill/both.md", "---\n---\ncopia\n"),
+            ("Copia/Skill/__Skill.md", "---\n---\ntemplate\n"),
+        ] {
+            let path = root.join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, body).unwrap();
+        }
+        let sources = class_sources(&root, "Skill").unwrap();
+        let names: Vec<&str> = sources.files.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["journal", "pose"]);
+        assert_eq!(sources.clashes.len(), 1);
+        assert_eq!(sources.clashes[0].0, "both");
+        assert_eq!(sources.clashes[0].1, [root.join("Copia/Skill/both.md"), root.join("Soul/Skill/both.md")]);
+        // A key is read whichever kit's prefix it carries.
+        let deployed = transform_skill(&fs::read_to_string(root.join("Copia/Skill/pose.md")).unwrap(), "pose");
+        assert!(deployed.contains("description: strike one"), "{deployed}");
+        assert!(deployed.contains("user-invocable: false"), "{deployed}");
+        let cued = transform_skill("---\nsoul.Skill.description: Write the day.\nsoul.Skill.cue: sitting down at the start of a session\n---\nbody\n", "journal");
+        assert!(cued.contains("description: Write the day. Cue — sitting down at the start of a session\n"), "{cued}");
+        // An unfilled template line is not a cue.
+        assert!(transform_skill("---\nsoul.Skill.description: d\nsoul.Skill.cue: # optional, str\n---\n", "x").contains("description: d\n"));
+        // The names without the `skill` prefix are read first; the older
+        // ones still work where a file has not been rewritten.
+        let newer = transform_skill("---\ncopia.Skill.description: new words\ncopia.Skill.skillDescription: old words\ncopia.Skill.invocability: agent\ncopia.Skill.allowedTools: Read\ncopia.Skill.argumentHint: <id>\n---\nbody\n", "pose");
+        for line in ["description: new words", "user-invocable: false", "allowed-tools: Read", "argument-hint: \"<id>\""] {
+            assert!(newer.contains(line), "{line}: {newer}");
+        }
+        assert!(class_sources(&root, "Subagent").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn skill_prune_is_source_or_kit_backed_and_tracked_only() {
         let root = git_repo("skills");

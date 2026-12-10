@@ -78,9 +78,11 @@ pub(crate) fn run_query(store: &Store, query: &str, store_type: &str, json: bool
                 for solution in solutions {
                     let solution = match solution {
                         Ok(s) => s,
+                        // A row that cannot be read is a failed query, not
+                        // a shorter answer: stop, never print "0 results".
                         Err(e) => {
-                            eprintln!("Error reading solution: {}", e);
-                            continue;
+                            eprintln!("SPARQL evaluation error: {}", git_lex::service_hint(e.to_string()));
+                            return Err(Failure::new(""));
                         }
                     };
                     count += 1;
@@ -166,116 +168,30 @@ pub(crate) fn run_query(store: &Store, query: &str, store_type: &str, json: bool
     Ok(())
 }
 
-/// Stored queries (Rob-ruled 2026-08-26): `git lex query <name>` runs the
-/// query saved in `.lex/query/<name>.md`. A stored query is plain markdown
-/// — prose anywhere in it is the details section, and the query itself is
-/// the first fenced code block (or, with no fence, the whole body). One
-/// door, the same one inline queries use. Returns None when the argument
-/// is not a stored-query name, in which case it runs as SPARQL text.
-fn resolve_stored_query(arg: &str) -> Option<String> {
-    resolve_stored_query_in(&git_lex::find_git_root()?, arg)
-}
-
-fn resolve_stored_query_in(root: &std::path::Path, arg: &str) -> Option<String> {
-    let path = git_lex::layout::query_dir(root).join(format!("{}.md", arg));
-    let md = std::fs::read_to_string(&path).ok()?;
-    eprintln!("Stored query: .lex/query/{}.md", arg);
-    Some(stored_query_text(&md))
-}
-
-/// Pure extraction of the query from a stored-query markdown file: skip
-/// YAML frontmatter if present, then the FIRST fenced code block wins
-/// (its info string — ```sparql or bare ``` — is ignored); a file with no
-/// fence is all query. A parse error downstream names the file, so a
-/// malformed stored query fails exactly like a malformed inline one.
+/// Stored queries: `git lex query '<soul/Query/soul-kit-recent>'` runs a Query document.
+/// The lookup and the format are `git_lex::stored_query`: the installed
+/// kits' `Query/` folders first, `.lex/query/` after. One door, the same one
+/// inline queries use.
+///
+/// `Ok(Some(text))` is the query to run; `Ok(None)` means the argument is
+/// not a saved query's name and runs as SPARQL text; `Err` has already told
+/// the person what is wrong.
+/// The query text of a `.lex/query/` file, the earlier format: skip YAML
+/// frontmatter, then the first fenced block; a file with no fence is all
+/// query.
+#[cfg(test)]
 fn stored_query_text(md: &str) -> String {
-    // Strip frontmatter.
-    let body = if let Some(rest) = md.strip_prefix("---\n") {
-        match rest.find("\n---\n") {
-            Some(i) => &rest[i + 5..],
-            None => md,
-        }
-    } else {
-        md
-    };
-    // First fenced block, if any.
-    let mut in_fence = false;
-    let mut fence_lines: Vec<&str> = Vec::new();
-    for line in body.lines() {
-        let t = line.trim_start();
-        if t.starts_with("```") {
-            if in_fence {
-                return fence_lines.join("\n");
-            }
-            in_fence = true;
-            continue;
-        }
-        if in_fence {
-            fence_lines.push(line);
-        }
-    }
-    if in_fence {
-        // Unclosed fence: everything after the opener is the query.
-        return fence_lines.join("\n");
-    }
-    body.trim().to_string()
+    let (_, body) = git_lex::split_frontmatter(md);
+    git_lex::stored_query::first_fenced_block(body).unwrap_or_else(|| body.trim().to_string())
 }
 
-/// The miss surface: the argument looked like a stored-query NAME (no
-/// whitespace, no SPARQL braces) but no such file exists. Say what IS
-/// available instead of handing the name to the SPARQL parser, whose
-/// "parse error at 'recent'" would teach nothing.
-fn stored_query_miss(arg: &str) -> bool {
-    let Some(root) = git_lex::find_git_root() else { return false };
-    stored_query_miss_in(&root, arg)
-}
-
-fn stored_query_miss_in(root: &std::path::Path, arg: &str) -> bool {
-    if arg.contains(char::is_whitespace) || arg.contains('{') {
-        return false;
-    }
-    let dir = git_lex::layout::query_dir(root);
-    let mut names: Vec<String> = std::fs::read_dir(&dir)
-        .map(|entries| {
-            entries
-                .filter_map(|e| e.ok())
-                .filter_map(|e| {
-                    let name = e.file_name().to_string_lossy().to_string();
-                    name.strip_suffix(".md").map(str::to_string)
-                })
-                .collect()
-        })
-        .unwrap_or_default();
-    names.sort();
-    if names.is_empty() {
-        eprintln!(
-            "No stored query named '{}' (.lex/query/ is empty). Save one as \
-             .lex/query/{}.md — the first code block in it is the query.",
-            arg, arg
-        );
-    } else {
-        eprintln!(
-            "No stored query named '{}'. Available: {}",
-            arg,
-            names.join(", ")
-        );
-    }
-    true
-}
-
-pub(crate) fn cmd_direct(query: String, json: bool) -> Outcome {
+pub(crate) fn cmd_direct(query: String, params: Vec<String>, json: bool) -> Outcome {
     // Stored-query resolution first: a name that matches .lex/query/<name>.md
     // runs that file's query; anything else runs as SPARQL text. A name-like
     // miss gets the available list instead of a SPARQL parse error.
-    let query = match resolve_stored_query(&query) {
-        Some(q) => q,
-        None => {
-            if stored_query_miss(&query) {
-                return Err(Failure::new(""));
-            }
-            query
-        }
-    };
+    if !params.is_empty() || query.trim_start().starts_with('<') {
+        return Err(Failure::new("`git lex direct` runs SPARQL text. A stored query runs with `git lex query '<soul/Query/soul-kit-recent>'`."));
+    }
     // B2 FIX (w4r3z, Day 40): `query` now builds the "now" view from the WORKING
     // TREE every time, so the documented `create → save → query` flow surfaces a
     // doc's own frontmatter immediately — no `git lex sync` required first.
@@ -346,27 +262,53 @@ pub(crate) fn cmd_direct(query: String, json: bool) -> Outcome {
 /// Ask gitlexd for the soul this session is bound to. The soul is resolved
 /// from the process that started the session (gitlexd::session), never from
 /// a flag, a setting or the shell's current directory.
-pub(crate) fn cmd_query(query: String, json: bool) -> Outcome {
-    let soul = match git_lex::gitlexd::session::session_soul() {
-        Ok(s) => s,
-        Err(e) => {
-            return Err(Failure::new(e.to_string()));
-        }
-    };
-    let query = match resolve_stored_query_in(&soul.root, &query) {
-        Some(q) => q,
-        None => {
-            if stored_query_miss_in(&soul.root, &query) {
-                return Err(Failure::new(""));
+pub(crate) fn cmd_query(name: Option<String>, params: Vec<String>, json: bool) -> Outcome {
+    use git_lex::stored_query::{self, GIT_LEX_SERVICE};
+    let soul = git_lex::gitlexd::session::session_soul().map_err(|e| Failure::new(e.to_string()))?;
+    let Some(id) = name else {
+        let all = stored_query::list(&soul.root);
+        if json {
+            println!("{}", serde_json::json!({ "queries": all }));
+        } else if all.is_empty() {
+            println!("This soul has no stored queries yet. Make one with `git lex create query <name>`.");
+        } else {
+            for q in &all {
+                println!("{:<36} {:<9} {}", q.id, q.service.as_deref().unwrap_or("(none)"), q.title.as_deref().unwrap_or(""));
             }
-            query
         }
+        return Ok(());
     };
+    // Anything with whitespace or a brace is SPARQL text, never a name.
+    if id.contains(char::is_whitespace) || id.contains('{') {
+        return Err(Failure::new(
+            "That is SPARQL text. `git lex query` runs a stored query by name; run text with `git lex sparql \"...\"`.",
+        ));
+    }
+    let given = git_lex::query_params::read_given(&params).map_err(Failure::new)?;
+    let found = stored_query::resolve(&soul.root, &id, &given).map_err(Failure::new)?;
+    if found.service != GIT_LEX_SERVICE {
+        return Err(Failure::new(format!(
+            "This query runs against {}. git-lex runs only git-lex queries.\nRun it with: syrinx query '{}'",
+            found.service, found.id
+        )));
+    }
+    eprintln!("Stored query: {}", found.file);
+    run_through_gitlexd(&soul, found.sparql, json)
+}
+
+/// `git lex sparql "<text>"`: SPARQL typed on the command line, asked of the
+/// soul's own store through gitlexd.
+pub(crate) fn cmd_sparql(query: String, json: bool) -> Outcome {
+    let soul = git_lex::gitlexd::session::session_soul().map_err(|e| Failure::new(e.to_string()))?;
+    run_through_gitlexd(&soul, query, json)
+}
+
+fn run_through_gitlexd(soul: &git_lex::gitlexd::session::SessionSoul, query: String, json: bool) -> Outcome {
     if let Err(e) = git_lex::gitlexd::client::ensure_running() {
         return Err(Failure::new([e.to_string(), String::from("(`git lex direct \"...\"` reads the working tree without gitlexd.)")].join("\n")));
     }
     let start = Instant::now();
-    let response = match git_lex::gitlexd::client::query(&soul.genesis, &query) {
+    let response = match git_lex::gitlexd::client::query(&soul.root, &query) {
         Ok(r) => r,
         Err(e) => {
             let friendly = e
@@ -482,60 +424,6 @@ pub(crate) fn print_w3c_table(body: &str) -> Outcome<usize> {
     Ok(rows.len())
 }
 
-/// Scaffold the default stored queries into `.lex/query/` — ONLY when the
-/// folder does not exist yet. A folder that exists is the operator's,
-/// whatever is or isn't in it; re-running init/kit-update never overwrites
-/// or re-adds. (Soul-kit override — `Soul/Query/` replacing this folder
-/// wholesale — is the kit's move, not built here.)
-pub(crate) fn scaffold_default_queries(root: &std::path::Path) {
-    let dir = git_lex::layout::query_dir(root);
-    if dir.exists() {
-        return;
-    }
-    if std::fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let starters: &[(&str, &str)] = &[
-        (
-            "things",
-            "# Everything in this repo, by class\n\n\
-             Counts every typed thing in the live view — documents, commits,\n\
-             files, facts of every class. A quick shape-of-the-repo check.\n\n\
-             ```sparql\n\
-             SELECT ?class (COUNT(?s) AS ?count)\n\
-             WHERE { ?s a ?class }\n\
-             GROUP BY ?class\n\
-             ORDER BY DESC(?count)\n\
-             ```\n",
-        ),
-        (
-            "recent",
-            "# What changed lately\n\n\
-             Documents by their last change, newest first. The date is\n\
-             maintained by git-lex at commit time (updatedDate) — documents\n\
-             that predate the stamping appear once they are next saved.\n\n\
-             ```sparql\n\
-             SELECT ?doc ?date\n\
-             WHERE { ?doc <https://repolex.ai/ontology/git-lex/updatedDate> ?date }\n\
-             ORDER BY DESC(?date)\n\
-             LIMIT 20\n\
-             ```\n",
-        ),
-    ];
-    let mut written = 0;
-    for (name, body) in starters {
-        if std::fs::write(dir.join(format!("{}.md", name)), body).is_ok() {
-            written += 1;
-        }
-    }
-    if written > 0 {
-        println!(
-            "Stored queries: .lex/query/ created with {} starter(s) — run one \
-             with `git lex query <name>`, add your own as .lex/query/<name>.md",
-            written
-        );
-    }
-}
 
 #[cfg(test)]
 mod w3c_table_tests {

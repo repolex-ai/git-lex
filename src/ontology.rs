@@ -492,12 +492,41 @@ pub fn get_object_properties_all_kits() -> HashSet<String> {
 pub fn get_kit_types(kit: &str) -> Vec<(String, Vec<(String, String, bool, String)>)> {
     let parsed = parse_kit_shapes(kit);
     parsed.shapes.iter().map(|s| {
-        let props = s.props.iter().map(|p| {
+        let listed = s.props.iter().map(|p| {
             let kind = if p.is_iri { "reference".to_string() } else { "string".to_string() };
             (p.name.clone(), kind, p.required, p.comment.clone())
-        }).collect();
-        (s.class_name.clone(), props)
+        });
+        (s.class_name.clone(), one_entry_per_property(listed))
     }).collect()
+}
+
+/// A shape may hold several property shapes for ONE property: the ordinary
+/// one, and one more for each qualified restriction on it ("at least one
+/// Brief" on `relatedToId` is its own property shape with the same path).
+/// A caller listing a class's properties wants each property once, or
+/// `git lex create` writes the key once per restriction and the new document
+/// is refused at save for repeating it (found by th34, 2026-11-18).
+///
+/// The entries are merged: the first one's place in the list; a reference if
+/// any says so; required if any says so; the first comment that is not empty
+/// (a qualified property shape carries none).
+fn one_entry_per_property(listed: impl Iterator<Item = (String, String, bool, String)>) -> Vec<(String, String, bool, String)> {
+    let mut out: Vec<(String, String, bool, String)> = Vec::new();
+    for (name, kind, required, comment) in listed {
+        match out.iter_mut().find(|(n, ..)| *n == name) {
+            Some(seen) => {
+                if kind == "reference" {
+                    seen.1 = kind;
+                }
+                seen.2 |= required;
+                if seen.3.is_empty() {
+                    seen.3 = comment;
+                }
+            }
+            None => out.push((name, kind, required, comment)),
+        }
+    }
+    out
 }
 
 /// Resolve a frontmatter class segment against the kit's declared classes.
@@ -650,22 +679,6 @@ pub fn class_gets_folder(kit: &str, class_name: &str) -> bool {
     get_class_foldered(kit, class_name)
 }
 
-/// Look up the display type label for a class — used at `git lex create` time to
-/// emit the `type:` field at the top of the YAML frontmatter.
-///
-/// Two-fallback chain: `rdfs:label` → local-name of the class. Returns a
-/// string in every case; never panics. (The lex-o:okfType head of the old
-/// chain retired with lex-o — Rob's ruling; labels are correct everywhere.)
-pub fn get_class_type_label(kit: &str, class_name: &str) -> String {
-    let (_, _, short) = resolve_kit_spec(kit);
-    let Some(path) = kit_ttl_path(kit) else { return class_name.to_string() };
-    let content = fs::read_to_string(&path).unwrap_or_default();
-    if content.is_empty() {
-        return class_name.to_string();
-    }
-    parse_class_type_label(&content, &short, class_name)
-}
-
 /// Class-level authoring annotations: the class's `rdfs:comment` (what a
 /// document of this class IS) and its `git-lex:authoringGuidance` (what
 /// belongs in the body — sections and one line each, never a tutorial).
@@ -679,8 +692,8 @@ pub struct ClassAuthoring {
 }
 
 /// Look up both class-level authoring annotations in one pass over the
-/// kit's source ontology TTL — same read path as `get_class_foldered` and
-/// `get_class_type_label` above: the authored `.ttl`, never the derived
+/// kit's source ontology TTL — same read path as `get_class_foldered`
+/// above: the authored `.ttl`, never the derived
 /// shapes (class annotations don't reach the shapes at all).
 pub fn get_class_authoring(kit: &str, class_name: &str) -> ClassAuthoring {
     let none = ClassAuthoring { comment: None, guidance: None };
@@ -734,43 +747,6 @@ fn parse_class_authoring(content: &str, short: &str, class_name: &str) -> ClassA
         comment: one_literal("http://www.w3.org/2000/01/rdf-schema#comment".to_string()),
         guidance: one_literal(format!("{}authoringGuidance", gitlex_ns)),
     }
-}
-
-/// Pure parser for the class type-label lookup (feeds `git lex create`'s
-/// top-of-frontmatter `type:` field). Separated from filesystem I/O so it
-/// can be unit-tested directly.
-///
-/// Two-fallback chain: the class's `rdfs:label "..."`; if absent (or the
-/// class isn't declared in this file at all), the class's local-name
-/// unchanged. (Formerly a three-step chain headed by `lex-o:okfType` — OKF
-/// was adopted speculatively and retired with lex-o, Rob's ruling; the
-/// label is the correct value for every class.)
-///
-/// Real Turtle parse + SPARQL, not a stanza scan. The class IRI is derived
-/// from the file's own kit `@prefix` declaration (the ONE shared scanner) —
-/// never a hardcoded namespace pattern.
-fn parse_class_type_label(content: &str, short: &str, class_name: &str) -> String {
-    let class_iri = format!("{}{}", kit_namespace_of(content, short), class_name);
-    let store = match crate::kit::load_ttl_str(content, &format!("{} ontology", short)) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("warning: {} — falling back to class local-name", e);
-            return class_name.to_string();
-        }
-    };
-    let q = format!(
-        "SELECT ?label WHERE {{ <{}> <http://www.w3.org/2000/01/rdf-schema#label> ?label }}
-         ORDER BY ?label LIMIT 1",
-        class_iri
-    );
-    if let Ok(oxigraph::sparql::QueryResults::Solutions(sols)) = crate::eval_query(&store, &q) {
-        for s in sols.flatten() {
-            if let Some(Term::Literal(l)) = s.get("label") {
-                return l.value().to_string();
-            }
-        }
-    }
-    class_name.to_string()
 }
 
 /// Kit namespace declared in TTL content, via the ONE shared `@prefix`
@@ -1382,111 +1358,6 @@ soul:Bare a owl:Class .
         assert_eq!(a.guidance, None);
     }
 
-    // ── type-label lookup — label → local-name chain ──
-
-    // (Fixture typo fixed with the SPARQL port: rdfs was declared as
-    // `https://www.w3.org/...` — not the real rdfs namespace. The old
-    // token-level scanner matched `rdfs:label` by prefix NAME and never
-    // noticed; a real RDF parse resolves IRIs, so the standard namespace
-    // is required — which is what every real kit TTL declares.)
-    const KIT_WITH_LABELS: &str = r#"
-@prefix copia: <https://repolex.ai/ontology/kit/copia/> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-
-# Label differs from local-name — label wins
-copia:Place a owl:Class ;
-    rdfs:label "Canon Location" ;
-    rdfs:comment "A canon location." .
-
-# Plain label
-copia:Outfit a owl:Class ;
-    rdfs:label "Outfit Item" ;
-    rdfs:comment "What someone is wearing." .
-
-# No label — falls back to local-name
-copia:Bag a owl:Class ;
-    rdfs:comment "A grouping." .
-
-# Multi-word label (the NocturneActivity case)
-copia:NocturneActivity a owl:Class ;
-    rdfs:label "Nocturne Activity" .
-"#;
-
-    #[test]
-    fn type_label_uses_rdfs_label() {
-        let v = parse_class_type_label(KIT_WITH_LABELS, "copia", "Place");
-        assert_eq!(v, "Canon Location");
-    }
-
-    #[test]
-    fn type_label_falls_back_to_local_name_when_no_label() {
-        let v = parse_class_type_label(KIT_WITH_LABELS, "copia", "Bag");
-        assert_eq!(v, "Bag");
-    }
-
-    #[test]
-    fn type_label_falls_back_to_local_name_when_class_missing() {
-        let v = parse_class_type_label(KIT_WITH_LABELS, "copia", "Nonexistent");
-        assert_eq!(v, "Nonexistent");
-    }
-
-    #[test]
-    fn type_label_falls_back_to_local_name_when_content_empty() {
-        let v = parse_class_type_label("", "copia", "Memory");
-        assert_eq!(v, "Memory");
-    }
-
-    #[test]
-    fn type_label_multiword_preserved() {
-        let v = parse_class_type_label(KIT_WITH_LABELS, "copia", "NocturneActivity");
-        assert_eq!(v, "Nocturne Activity");
-    }
-
-    #[test]
-    fn type_label_does_not_leak_label_across_stanzas() {
-        // Outfit has rdfs:label. Bag (next stanza, no label) must NOT pick
-        // up Outfit's label — must fall back to local-name.
-        let v = parse_class_type_label(KIT_WITH_LABELS, "copia", "Bag");
-        assert_eq!(v, "Bag");
-    }
-
-    #[test]
-    fn type_label_reads_soul_shaped_classes() {
-        // Labels hold whether or not the retired lex-o annotations are
-        // present (chain is label → local-name; lex-o is invisible to it).
-        // Inline fixture in the soul kit's shape: one class with a label,
-        // one with a stale lex-o annotation beside it, one with no label.
-        const TTL: &str = r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix lex-o: <https://repolex.ai/ontology/lex-o/> .
-@prefix soul: <https://repolex.ai/ontology/soul/> .
-soul: a owl:Ontology .
-soul:Memory a owl:Class ; rdfs:label "Memory" .
-soul:Note a owl:Class ; rdfs:label "Note" ; lex-o:typeLabel "note" .
-soul:Journal a owl:Class ; rdfs:comment "One entry per waking." .
-"#;
-        assert_eq!(parse_class_type_label(TTL, "soul", "Memory"), "Memory");
-        assert_eq!(parse_class_type_label(TTL, "soul", "Note"), "Note");
-        assert_eq!(parse_class_type_label(TTL, "soul", "Journal"), "Journal");
-    }
-
-    #[test]
-    fn type_label_keeps_multiword_labels() {
-        // Multi-word labels survive the round-trip. Inline fixture, not a
-        // live kit file: kits delete classes, and a test that reads one
-        // breaks on every such release.
-        const TTL: &str = r#"@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix copia: <https://repolex.ai/ontology/copia/> .
-copia: a owl:Ontology .
-copia:Place a owl:Class ; rdfs:label "Place" .
-copia:CameraAngle a owl:Class ; rdfs:label "Camera Angle" .
-"#;
-        assert_eq!(parse_class_type_label(TTL, "copia", "Place"), "Place");
-        assert_eq!(parse_class_type_label(TTL, "copia", "CameraAngle"), "Camera Angle");
-    }
-
     // B1 regression (Day 38): the class-casing footgun. Two emitters used to
     // disagree on case — one passed through verbatim (`soul.memory` →
     // phantom `soul:memory`), one capitalized-first-letter as a guess
@@ -1563,6 +1434,36 @@ copia:CameraAngle a owl:Class ; rdfs:label "Camera Angle" .
         assert_eq!(
             resolve_class_against(&classes, "whatever"),
             ClassMatch::PassThrough("whatever".to_string())
+        );
+    }
+}
+
+#[cfg(test)]
+mod one_entry_per_property_tests {
+    use super::one_entry_per_property;
+
+    #[test]
+    fn a_property_with_qualified_restrictions_is_listed_once() {
+        let e = |name: &str, kind: &str, required: bool, comment: &str| (name.to_string(), kind.to_string(), required, comment.to_string());
+        // What a shape with two "at least one X" restrictions on relatedToId
+        // yields: two bare entries, then the ordinary one with its comment.
+        let merged = one_entry_per_property(
+            vec![
+                e("id", "reference", true, "which Thing this is"),
+                e("relatedToId", "string", true, ""),
+                e("relatedToId", "string", false, ""),
+                e("title", "string", false, "a short name"),
+                e("relatedToId", "reference", false, "Another Thing this one relates to"),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            merged,
+            vec![
+                e("id", "reference", true, "which Thing this is"),
+                e("relatedToId", "reference", true, "Another Thing this one relates to"),
+                e("title", "string", false, "a short name"),
+            ]
         );
     }
 }

@@ -104,13 +104,38 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
         return Ok(());
     }
 
+    // `git lex sync --rebuild`: start from nothing. In gitlexd this runs on
+    // a copy, so the store being read is untouched until the swap.
+    let rebuild_note = rebuild_note(&root);
+    let rebuild_asked = rebuild_note.is_file();
+    if rebuild_asked {
+        println!("  Rebuilding the whole store from git, as asked.");
+        let all: Vec<_> = store.named_graphs().filter_map(|g| g.ok()).collect();
+        for g in &all {
+            if let Err(e) = store.remove_named_graph(g) {
+                return Err(Failure::new(format!("ERROR: could not clear the store for a rebuild: {e}")));
+            }
+        }
+    }
+
+    // A store built under another root (before this repo had a squad and a
+    // store name, or under different ones) holds graphs this build never
+    // reads. Drop them; with them gone nothing is found to resume from, and
+    // the store is rebuilt from the first commit under its own names.
+    drop_foreign_graphs(&store);
+
     if fast_path_hit(&store, &root, &head_sha) {
+        // An older build left only one graph described.
+        describe_graphs(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
         let elapsed = start.elapsed();
         println!(
             "Already synced at {} ({:.1}ms).",
             &head_sha[..8.min(head_sha.len())],
             elapsed.as_secs_f64() * 1000.0
         );
+        // The ontology graph reloads here too, so a sync with no new commit
+        // still picks up kit files written since the last one.
+        crate::nquad::load_ontology_graph(&store);
         // Converge the spine even on the fast path: a no-op when current,
         // and it heals a spine that failed to write on an earlier sync.
         clock.mark("fast path");
@@ -130,11 +155,16 @@ pub fn cmd_sync_into(store_dir: Option<&std::path::Path>) -> Outcome {
     // walk updates them to exactly what a fresh load would hold (#45).
     clear_derived_graphs(&store, !full_rebuild);
     let now_present = store
-        .contains_named_graph(&oxigraph::model::NamedNode::new_unchecked(NOW_GRAPH_IRI))
+        .contains_named_graph(&oxigraph::model::NamedNode::new_unchecked(now_graph_iri()))
         .unwrap_or(false);
 
-    heal_ontology_graph(&store);
-    clock.mark("clear derived + heal ontology");
+    // The ontology graph is reloaded from the installed kit TTLs on every
+    // sync: kit-update, kit-add, kit-remove and init only write the files,
+    // and the next sync (run by gitlexd, which holds the store) loads them.
+    // Nine files, a few thousand statements — cheaper to reload than to
+    // track whether they changed (goodlux, 2026-11-10).
+    crate::nquad::load_ontology_graph(&store);
+    clock.mark("clear derived + reload ontology");
 
 
     let mut git_count = 0;
@@ -165,6 +195,7 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     // Shares the SAME resolver context, so one-graph facts resolve
     // identically to now-view facts (and the indexes build once per sync,
     // not twice). ───
+    let dates_from = onegraph_resume.clone();
     let onegraph = sync_onegraph_walk(&store, &root, onegraph_resume, &resolver_ctx, &head_sha)?;
     clock.mark("history (one graph)");
 
@@ -223,10 +254,22 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
         clock.mark("now view (refresh)");
     }
 
+    // Each document's created and changed dates come from the commits that
+    // touched its file, and are written into the now view after it is built
+    // (goodlux, 2026-11-22). A store with no now view yet has no dates to
+    // keep, so it reads the whole history like a rebuild.
+    let whole_history = full_rebuild || !now_present;
+    write_document_dates(&store, &root, if whole_history { None } else { dates_from.as_deref() }, &head_sha)?;
+    clock.mark("document dates");
+
     store
         .flush()
         .map_err(|e| Failure::new(format!("ERROR: failed to write the store to disk: {e}")))?;
     clock.mark("flush");
+    if rebuild_asked {
+        // Only now: a rebuild that failed above is asked for again next time.
+        let _ = std::fs::remove_file(&rebuild_note);
+    }
 
     let elapsed = start.elapsed();
 
@@ -294,8 +337,8 @@ fn fast_path_hit(store: &Store, root: &std::path::Path, head_sha: &str) -> bool 
     // The ordinal, not "any fact about HEAD": the ordinals are the sync
     // marker (SYNC_MARKER_PREDICATE), written last by a batched rebuild.
     let probe = format!(
-        "ASK {{ GRAPH <{}> {{ <https://repolex.ai/git-lex/git2/Commit/{}> <{}> ?o }} }}",
-        graph_uri("commits"), head_sha, SYNC_MARKER_PREDICATE
+        "ASK {{ GRAPH <{}> {{ <{}> <{}> ?o }} }}",
+        graph_uri("commits"), crate::git2_nquads::git2_uri(&format!("Commit/{head_sha}")), SYNC_MARKER_PREDICATE
     );
     let already_synced = oxigraph::sparql::SparqlEvaluator::new()
         .parse_query(&probe)
@@ -310,7 +353,7 @@ fn fast_path_hit(store: &Store, root: &std::path::Path, head_sha: &str) -> bool 
     let onegraph_present = {
         let probe = format!(
             "ASK {{ GRAPH <{}> {{ ?s ?p ?o }} }}",
-            spo_events::LEXHISTORY_GRAPH_IRI
+            spo_events::lexhistory_graph_iri()
         );
         oxigraph::sparql::SparqlEvaluator::new()
             .parse_query(&probe)
@@ -330,7 +373,7 @@ fn fast_path_hit(store: &Store, root: &std::path::Path, head_sha: &str) -> bool 
         let probe = format!(
             "ASK {{ GRAPH <{}> {{ ?s <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> \
              <https://repolex.ai/ontology/git-lex/File> }} }}",
-            spo_events::LEXHISTORY_GRAPH_IRI
+            spo_events::lexhistory_graph_iri()
         );
         oxigraph::sparql::SparqlEvaluator::new()
             .parse_query(&probe)
@@ -392,7 +435,7 @@ fn rewound_event_commits(store: &Store, root: &std::path::Path, head_sha: &str) 
     let q = format!(
         "SELECT DISTINCT ?c WHERE {{ GRAPH <{}> {{ \
            {{ ?e <{}> ?c }} UNION {{ ?e <{}> ?c }} }} }}",
-        spo_events::LEXHISTORY_GRAPH_IRI,
+        spo_events::lexhistory_graph_iri(),
         spo_events::ONEGRAPH_ASSERTED_IN,
         spo_events::ONEGRAPH_RETRACTED_IN
     );
@@ -439,12 +482,15 @@ fn rewound_event_commits(store: &Store, root: &std::path::Path, head_sha: &str) 
 /// graph, by ordinal. The ordinals are the sync marker (a batched rebuild
 /// writes them last), so a store with none has never completed a sync.
 pub fn synced_marker(store: &Store) -> Option<String> {
+    // Whatever graph holds it: gitlexd calls this for every soul it serves,
+    // and a graph's name now depends on whose store it is. Naming the
+    // commits graph of the process's own repo found nothing in any other
+    // soul's store, so gitlexd reported them all as never synced.
     let q = format!(
-        "SELECT ?sha WHERE {{ GRAPH <{}> {{ \
+        "SELECT ?sha WHERE {{ GRAPH ?g {{ \
            ?c <{SYNC_MARKER_PREDICATE}> ?o ; \
               <https://repolex.ai/ontology/git-lex/git2/id> ?sha }} \
-         }} ORDER BY DESC(?o) LIMIT 1",
-        graph_uri("commits")
+         }} ORDER BY DESC(?o) LIMIT 1"
     );
     let results = oxigraph::sparql::SparqlEvaluator::new()
         .parse_query(&q)
@@ -538,7 +584,7 @@ fn resume_point(store: &Store, root: &std::path::Path, head_sha: &str) -> Option
             let probe = format!(
                 "ASK {{ GRAPH <{}> {{ ?s <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> \
                  <https://repolex.ai/ontology/git-lex/File> }} }}",
-                spo_events::LEXHISTORY_GRAPH_IRI
+                spo_events::lexhistory_graph_iri()
             );
             let file_typed = oxigraph::sparql::SparqlEvaluator::new()
                 .parse_query(&probe)
@@ -585,14 +631,14 @@ fn clear_derived_graphs(store: &Store, keep_diffed_git_graphs: bool) {
     for graph_uri in &existing_graphs {
         // Keep-list: the one graph (persistent, append-only — incremental
         // appends; full rebuild only via the spike command or an
-        // invalid-resume fallback), the repo-ontology graph (loaded at
-        // init/kit-update, "stays put") and the now view (refreshed after
+        // invalid-resume fallback), the repo-ontology graph (reloaded in
+        // place right after this sweep) and the now view (refreshed after
         // the walk from what the walk changed). EVERYTHING else is derived and
         // regenerated — including the retired sync/<sha>, history, and meta
         // families, which this sweep removes from pre-cutover stores.
-        if graph_uri != "https://repolex.ai/git-lex/NamedGraph/repo-ontology"
-            && graph_uri != spo_events::LEXHISTORY_GRAPH_IRI
-            && graph_uri != NOW_GRAPH_IRI
+        if *graph_uri != crate::git::graph_uri("repo-ontology")
+            && graph_uri != spo_events::lexhistory_graph_iri()
+            && graph_uri != now_graph_iri()
             && !(keep_diffed_git_graphs && diffed.contains(graph_uri))
             && let Ok(graph) = oxigraph::model::NamedNode::new(graph_uri) {
                 // remove (not clear): drops the graph's registration too, so a
@@ -605,34 +651,6 @@ fn clear_derived_graphs(store: &Store, keep_diffed_git_graphs: bool) {
     }
 }
 
-fn heal_ontology_graph(store: &Store) {
-    // t-box self-heal (#81): the repo-ontology graph persists and is loaded
-    // at init/kit-update ("stays put", Rob Day-50) — but a fresh store
-    // (deleted for a rebuild) starts EMPTY, which forced the cure sequence
-    // "kit-update → rm store → sync → kit-update": the second update only
-    // reloaded vocabulary already sitting on disk. If the graph is empty
-    // and installed TTLs exist, load them now. Verify's empty-graph refusal
-    // still stands when no kits are installed (nothing on disk to load).
-    let ont_empty = match oxigraph::model::NamedNode::new(
-        "https://repolex.ai/git-lex/NamedGraph/repo-ontology",
-    ) {
-        Ok(g) => store
-            .quads_for_pattern(None, None, None, Some(g.as_ref().into()))
-            .next()
-            .is_none(),
-        Err(_) => false,
-    };
-    if ont_empty {
-        let n = crate::nquad::load_ontology_graph(store);
-        if n > 0 {
-            println!(
-                "Ontology graph was empty (fresh store) — loaded {} kit ttl file(s) from disk",
-                n
-            );
-        }
-    }
-}
-
     // ─── Materialize the now VIEW ───
     // NamedGraph/now = the one graph's base layer (current facts), copied
     // out as a standalone graph each sync. This is a VIEW in the ruled sense
@@ -640,7 +658,15 @@ fn heal_ontology_graph(store: &Store) {
     // one graph"): derived, disposable, rebuilt every sync, never edited.
     // It exists so downstream consumers (Syrinx, viz, agents) can query
     // current state as plain triples without filtering event machinery.
-const NOW_GRAPH_IRI: &str = "https://repolex.ai/git-lex/NamedGraph/now";
+fn commits_graph_iri() -> &'static str {
+    static IRI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IRI.get_or_init(|| crate::git::graph_uri("commits"))
+}
+
+fn now_graph_iri() -> &'static str {
+    static IRI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IRI.get_or_init(|| crate::git::graph_uri("now"))
+}
 
 /// The now view restricted to some subjects: exactly what
 /// `materialize_now_view` would copy for them. That query filters per
@@ -651,8 +677,8 @@ fn refresh_now_view(store: &Store, subjects: &std::collections::HashSet<String>)
     use oxigraph::model::{GraphNameRef, NamedNodeRef, NamedOrBlankNodeRef, Quad};
     // A stale now view silently lies to every downstream consumer.
     let fail = |e: String| Failure::new(format!("ERROR: now-view refresh failed: {e}"));
-    let now = NamedNodeRef::new_unchecked(NOW_GRAPH_IRI);
-    let one = NamedNodeRef::new_unchecked(spo_events::LEXHISTORY_GRAPH_IRI);
+    let now = NamedNodeRef::new_unchecked(now_graph_iri());
+    let one = NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri());
     let rdf_type = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
     let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
     let spo_event = NamedNodeRef::new_unchecked("https://repolex.ai/ontology/git-lex/SpoEvent");
@@ -669,6 +695,13 @@ fn refresh_now_view(store: &Store, subjects: &std::collections::HashSet<String>)
         for q in &stale {
             store.remove(q).map_err(|e| fail(e.to_string()))?;
         }
+        // The dates git gave this document are not in the history graph, so
+        // the copy below would lose them. They are put back when the
+        // document still exists and its own file states no such date.
+        let kept_dates: Vec<&Quad> = stale
+            .iter()
+            .filter(|q| DOCUMENT_DATE_PREDICATES.contains(&q.predicate.as_str()))
+            .collect();
         let is_event = store
             .contains(oxigraph::model::QuadRef::new(subject_ref, rdf_type, spo_event, one))
             .map_err(|e| fail(e.to_string()))?;
@@ -685,6 +718,209 @@ fn refresh_now_view(store: &Store, subjects: &std::collections::HashSet<String>)
             }
             let copy = Quad::new(q.subject, q.predicate, q.object, now);
             store.insert(&copy).map_err(|e| fail(e.to_string()))?;
+        }
+        let still_exists = store
+            .quads_for_pattern(Some(subject_ref), None, None, Some(GraphNameRef::from(now)))
+            .next()
+            .is_some();
+        for q in kept_dates {
+            let stated = store
+                .quads_for_pattern(Some(subject_ref), Some(q.predicate.as_ref()), None, Some(GraphNameRef::from(now)))
+                .next()
+                .is_some();
+            if still_exists && !stated {
+                store.insert(q).map_err(|e| fail(e.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+const CREATED_DATE: &str = "https://repolex.ai/ontology/git-lex/createdDate";
+const UPDATED_DATE: &str = "https://repolex.ai/ontology/git-lex/updatedDate";
+const DOCUMENT_DATE_PREDICATES: [&str; 2] = [CREATED_DATE, UPDATED_DATE];
+
+/// What the commits say about one markdown file: when it was added, if
+/// that happened in the commits read, and when it last changed.
+#[derive(Debug, Clone, PartialEq)]
+struct FileDates {
+    created: Option<String>,
+    updated: String,
+}
+
+/// Read `git log --reverse --format=%x01<date>%x02<mechanical trailer> -z --name-status -M50%` output
+/// (oldest commit first) into the dates of every markdown file still
+/// present at the end. A rename carries the date the file was created; a
+/// deleted file is dropped; a file added again starts over.
+fn parse_file_dates(raw: &str) -> std::collections::HashMap<String, FileDates> {
+    let mut files: std::collections::HashMap<String, FileDates> = std::collections::HashMap::new();
+    let mut date = String::new();
+    // A commit that only reshaped files (`git lex save --mechanical`)
+    // adds, renames and deletes like any other, and changes no date.
+    let mut mechanical = false;
+    let mut tokens = raw.split('\0').map(|t| t.trim_start_matches('\n'));
+    while let Some(token) = tokens.next() {
+        if let Some(header) = token.strip_prefix('\u{1}') {
+            let (d, trailer) = header.split_once('\u{2}').unwrap_or((header, ""));
+            date = d.trim().to_string();
+            mechanical = trailer.trim() == "true";
+            continue;
+        }
+        let Some(status) = token.chars().next() else { continue };
+        match status {
+            'R' | 'C' => {
+                let (Some(old), Some(new)) = (tokens.next(), tokens.next()) else { break };
+                let carried = if status == 'R' { files.remove(old) } else { files.get(old).cloned() };
+                let updated = match (&carried, mechanical) {
+                    (Some(f), true) => f.updated.clone(),
+                    (None, true) => continue,
+                    _ => date.clone(),
+                };
+                let created = carried.and_then(|f| f.created).or_else(|| (status == 'C').then(|| date.clone()));
+                files.insert(new.to_string(), FileDates { created, updated });
+            }
+            'D' => {
+                if let Some(path) = tokens.next() {
+                    files.remove(path);
+                }
+            }
+            'A' => {
+                if let Some(path) = tokens.next() {
+                    files.insert(path.to_string(), FileDates { created: Some(date.clone()), updated: date.clone() });
+                }
+            }
+            _ => {
+                if let Some(path) = tokens.next()
+                    && !mechanical
+                {
+                    files
+                        .entry(path.to_string())
+                        .and_modify(|f| f.updated = date.clone())
+                        .or_insert(FileDates { created: None, updated: date.clone() });
+                }
+            }
+        }
+    }
+    files
+}
+
+#[cfg(test)]
+mod file_dates_tests {
+    use super::*;
+
+    #[test]
+    fn dates_follow_a_file_through_edits_a_rename_and_a_delete() {
+        // Three commits, oldest first, as `git log -z --name-status` prints them.
+        let raw = "\u{1}2026-01-01T10:00:00-08:00\0\nA\0Note/a.md\0A\0Note/b.md\0A\0Note/c.md\0\
+                   \u{1}2026-02-01T10:00:00-08:00\0\nM\0Note/a.md\0R100\0Note/b.md\0Note/b2.md\0\
+                   \u{1}2026-03-01T10:00:00-08:00\0\nD\0Note/c.md\0M\0Note/old.md\0";
+        let files = parse_file_dates(raw);
+        let get = |p: &str| files.get(p).cloned();
+        // Edited: created stays, changed moves.
+        assert_eq!(get("Note/a.md"), Some(FileDates { created: Some("2026-01-01T10:00:00-08:00".into()), updated: "2026-02-01T10:00:00-08:00".into() }));
+        // Renamed: the new name keeps the day the file was created.
+        assert_eq!(get("Note/b.md"), None);
+        assert_eq!(get("Note/b2.md"), Some(FileDates { created: Some("2026-01-01T10:00:00-08:00".into()), updated: "2026-02-01T10:00:00-08:00".into() }));
+        // Deleted: gone.
+        assert_eq!(get("Note/c.md"), None);
+        // A commit marked mechanical moves no date, whatever it touched.
+        let swept = format!("{raw}\u{1}2026-04-01T10:00:00-08:00\u{2}true\0\nM\0Note/a.md\0R090\0Note/b2.md\0Note/b3.md\0A\0Note/new.md\0");
+        let files2 = parse_file_dates(&swept);
+        assert_eq!(files2.get("Note/a.md").map(|f| f.updated.as_str()), Some("2026-02-01T10:00:00-08:00"));
+        assert_eq!(files2.get("Note/b3.md").map(|f| f.updated.as_str()), Some("2026-02-01T10:00:00-08:00"));
+        assert_eq!(files2.get("Note/new.md").map(|f| f.updated.as_str()), Some("2026-04-01T10:00:00-08:00"));
+        // Changed but added before the commits read: no created date claimed.
+        assert_eq!(get("Note/old.md"), Some(FileDates { created: None, updated: "2026-03-01T10:00:00-08:00".into() }));
+    }
+}
+
+/// Write `git-lex:createdDate` and `git-lex:updatedDate` into the now view
+/// for every document whose file the commits after `from` touched (every
+/// commit, when `from` is None). The dates are the commits' own, so a
+/// document needs no date line and a change to its text alone still counts
+/// (goodlux, 2026-11-22). One `git log` for the range: a save of one commit
+/// reads one commit.
+///
+/// The date goes on the Thing the file expresses (whatever names the file
+/// as its `fileId`), or on the File itself when no Thing does. A markdown
+/// file the store does not hold is skipped.
+fn write_document_dates(store: &Store, root: &std::path::Path, from: Option<&str>, head_sha: &str) -> Outcome {
+    use oxigraph::model::{GraphNameRef, Literal, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, TermRef};
+    let fail = |e: String| Failure::new(format!("ERROR: could not write the documents' dates into the store: {e}"));
+    let exclude = from.map(|sha| format!("^{sha}"));
+    let format = format!(
+        "--format=%x01%cI%x02%(trailers:key={},valueonly,separator=%x20)",
+        crate::MECHANICAL_TRAILER
+    );
+    let mut args = vec!["log", "--reverse", format.as_str(), "-z", "--name-status", "-M50%"];
+    if let Some(x) = &exclude {
+        args.push(x);
+    }
+    args.extend([head_sha, "--", "*.md"]);
+    let out = Command::new("git")
+        .args(&args)
+        .current_dir(root)
+        .output()
+        .map_err(|e| fail(format!("git log did not start: {e}")))?;
+    if !out.status.success() {
+        return Err(fail(format!("git log failed: {}", String::from_utf8_lossy(&out.stderr).trim())));
+    }
+    let files = parse_file_dates(&String::from_utf8_lossy(&out.stdout));
+
+    let now = NamedNode::new_unchecked(now_graph_iri());
+    let now_ref = GraphNameRef::from(now.as_ref());
+    let file_id = NamedNodeRef::new_unchecked("https://repolex.ai/ontology/git-lex/fileId");
+    let created_p = NamedNode::new_unchecked(CREATED_DATE);
+    let updated_p = NamedNode::new_unchecked(UPDATED_DATE);
+    let date_time = NamedNodeRef::new_unchecked("http://www.w3.org/2001/XMLSchema#dateTime");
+    let whole_history = from.is_none();
+
+    for (path, dates) in &files {
+        let Ok(file) = NamedNode::new(crate::git::file_iri(&crate::nquad::uri_encode_path(path))) else { continue };
+        let mut subjects: Vec<NamedOrBlankNode> = store
+            .quads_for_pattern(None, Some(file_id), Some(TermRef::from(file.as_ref())), Some(now_ref))
+            .map(|q| q.map(|q| q.subject))
+            .collect::<Result<_, _>>()
+            .map_err(|e| fail(e.to_string()))?;
+        if subjects.is_empty() {
+            let held = store
+                .quads_for_pattern(Some(file.as_ref().into()), None, None, Some(now_ref))
+                .next()
+                .is_some();
+            if !held {
+                continue;
+            }
+            subjects.push(file.clone().into());
+        }
+        for subject in subjects {
+            let existing = |p: &NamedNode| -> Result<Vec<Quad>, Failure> {
+                store
+                    .quads_for_pattern(Some(subject.as_ref()), Some(p.as_ref()), None, Some(now_ref))
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| fail(e.to_string()))
+            };
+            for q in existing(&updated_p)? {
+                store.remove(&q).map_err(|e| fail(e.to_string()))?;
+            }
+            let updated = Literal::new_typed_literal(dates.updated.as_str(), date_time);
+            store
+                .insert(&Quad::new(subject.clone(), updated_p.clone(), updated, now.clone()))
+                .map_err(|e| fail(e.to_string()))?;
+            let Some(created) = &dates.created else { continue };
+            let had = existing(&created_p)?;
+            // Reading every commit, git's answer replaces whatever was
+            // there. Reading only the new ones, a date already held is the
+            // older and stays.
+            if !whole_history && !had.is_empty() {
+                continue;
+            }
+            for q in had {
+                store.remove(&q).map_err(|e| fail(e.to_string()))?;
+            }
+            let created = Literal::new_typed_literal(created.as_str(), date_time);
+            store
+                .insert(&Quad::new(subject.clone(), created_p.clone(), created, now.clone()))
+                .map_err(|e| fail(e.to_string()))?;
         }
     }
     Ok(())
@@ -991,8 +1227,8 @@ fn materialize_now_view_in_batches(store: &Store) -> Outcome {
 
 fn now_view_in_batches(store: &Store, batch_quads: usize) -> Result<(), String> {
     use oxigraph::model::{GraphNameRef, NamedNode, NamedNodeRef, NamedOrBlankNode, Quad, QuadRef};
-    let now = NamedNode::new_unchecked(NOW_GRAPH_IRI);
-    let one = NamedNodeRef::new_unchecked(spo_events::LEXHISTORY_GRAPH_IRI);
+    let now = NamedNode::new_unchecked(now_graph_iri());
+    let one = NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri());
     let rdf_type = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#type");
     let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
     let spo_event = NamedNodeRef::new_unchecked("https://repolex.ai/ontology/git-lex/SpoEvent");
@@ -1035,7 +1271,7 @@ fn now_view_in_batches(store: &Store, batch_quads: usize) -> Result<(), String> 
 fn materialize_now_view(store: &Store) -> Outcome {
     let update = "PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>              PREFIX gl: <https://repolex.ai/ontology/git-lex/>              DROP SILENT GRAPH <https://repolex.ai/git-lex/NamedGraph/now> ;              INSERT { GRAPH <https://repolex.ai/git-lex/NamedGraph/now> { ?s ?p ?o } }              WHERE { GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?s ?p ?o .                        FILTER NOT EXISTS { ?s a gl:SpoEvent }                        FILTER(?p != rdf:reifies) } }";
     let u = oxigraph::sparql::SparqlEvaluator::new()
-        .parse_update(update)
+        .parse_update(&crate::git::scoped(update))
         .map_err(|e| Failure::new(format!("ERROR: now-view update did not parse (binary bug): {e}")))?;
     // A stale now view silently lies to every downstream consumer (Syrinx,
     // viz, agents) — fail the sync.
@@ -1138,7 +1374,7 @@ fn validated_resume(root: &std::path::Path, resume_sha: Option<String>, head_sha
 /// no resume point, rebuild the graph from the first commit). `resume_sha`
 /// has been through [`validated_resume`].
 fn sync_onegraph_walk(store: &Store, root: &std::path::Path, resume_sha: Option<String>, ctx: &crate::nquad::ResolverContext, head_sha: &str) -> Outcome<OnegraphPhase> {
-    let one_graph_uri = format!("<{}>", spo_events::LEXHISTORY_GRAPH_IRI);
+    let one_graph_uri = format!("<{}>", spo_events::lexhistory_graph_iri());
 
     // A rev-list failure must NOT read as "no new commits" — that would make
     // sync print "up to date" over a range it never walked. Fail the sync.
@@ -1281,8 +1517,8 @@ fn history_counts(store: &Store) -> Result<HistoryCounts, String> {
     use std::collections::{HashMap, HashSet};
 
     const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
-    let lh = GraphNameRef::from(NamedNodeRef::new_unchecked(spo_events::LEXHISTORY_GRAPH_IRI));
-    let cg = GraphNameRef::from(NamedNodeRef::new_unchecked("https://repolex.ai/git-lex/NamedGraph/commits"));
+    let lh = GraphNameRef::from(NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri()));
+    let cg = GraphNameRef::from(NamedNodeRef::new_unchecked(commits_graph_iri()));
     let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
     let asserted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_ASSERTED_IN);
     let retracted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_RETRACTED_IN);
@@ -1416,20 +1652,102 @@ fn history_counts(store: &Store) -> Result<HistoryCounts, String> {
 /// steps as "Rebuilding" in docs/using/history.md.
 const REBUILD_HINT: &str = "To rebuild the store from your git history: run `gitlexd stop`, delete .lex/_ignore/oxigraph, then run `git lex sync`.";
 
+/// Where `git lex sync --rebuild` leaves its request for the next sync.
+pub fn rebuild_note(root: &std::path::Path) -> std::path::PathBuf {
+    crate::layout::ignore_dir(root).join("rebuild-asked")
+}
+
+/// Remove every named graph that is not under this store's own git-lex
+/// names. A plain repo's root is the platform root, where this removes
+/// nothing.
+fn drop_foreign_graphs(store: &Store) {
+    let mine = format!("{}git-lex/", crate::git::store_root());
+    let foreign: Vec<oxigraph::model::NamedNode> = store
+        .named_graphs()
+        .filter_map(|g| match g.ok()? {
+            oxigraph::model::NamedOrBlankNode::NamedNode(n) if !n.as_str().starts_with(&mine) => Some(n),
+            _ => None,
+        })
+        .collect();
+    if foreign.is_empty() {
+        return;
+    }
+    println!("  This store was built under another address. Rebuilding it under {}.", crate::git::store_root());
+    // The exported spine is named by commit and holds the old addresses.
+    if let Some(root) = crate::find_git_root() {
+        let _ = std::fs::remove_dir_all(crate::layout::spine_dir(&root));
+    }
+    for g in &foreign {
+        if let Err(e) = store.remove_named_graph(g) {
+            eprintln!("  warning: could not remove the graph {}: {e}", g.as_str());
+        }
+    }
+}
+
+/// The store says what its own named graphs are: one description per graph,
+/// in the unnamed graph, which holds nothing else (subtexture/docs/stack,
+/// named graph descriptions, goodlux 2026-11-19). The description's subject
+/// is the graph's name. Its class says what the graph is; the store does no
+/// inference, so the parent class is stated too. A query with no GRAPH sees
+/// the graphs typed `git-lex:CurrentGraph`, and a query inside one typed
+/// `git-lex:OntologyGraph` is never rewritten (`crate::public_query`).
+///
+/// Written whole each time from the graphs the store holds, so a graph that
+/// is gone leaves no description behind.
+fn describe_graphs(store: &Store) -> Result<(), String> {
+    use oxigraph::model::{GraphNameRef, NamedOrBlankNode};
+    const GL: &str = "https://repolex.ai/ontology/git-lex/";
+    const A: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
+    let (owner, visibility) = match crate::find_git_root() {
+        Some(root) => {
+            let y = crate::RepoYml::load(&root);
+            let owner = crate::soul_md::soul_kit_installed(&root)
+                .then(|| y.username.clone().filter(|n| crate::identity::valid_username(n)))
+                .flatten()
+                .map(|user| format!("{}soul/Soul/{user}", crate::git::store_root()));
+            (owner, y.visibility.clone().filter(|v| ["private", "shared", "public"].contains(&v.as_str())))
+        }
+        None => (None, None),
+    };
+    let (history, now, ontology) =
+        (spo_events::lexhistory_graph_iri(), now_graph_iri(), crate::git::graph_uri("repo-ontology"));
+    let mut nq = String::new();
+    for graph in store.named_graphs() {
+        let NamedOrBlankNode::NamedNode(graph) = graph.map_err(|e| format!("cannot list the store's graphs: {e}"))? else {
+            continue;
+        };
+        let g = graph.as_str();
+        let kind = if g == history {
+            Some("LexHistoryGraph")
+        } else if g == now {
+            Some("CurrentGraph")
+        } else if g == ontology {
+            Some("OntologyGraph")
+        } else {
+            None
+        };
+        nq.push_str(&format!("<{g}> {A} <{GL}NamedGraph> .\n"));
+        if let Some(kind) = kind {
+            nq.push_str(&format!("<{g}> {A} <{GL}{kind}> .\n"));
+        }
+        if let Some(owner) = &owner {
+            nq.push_str(&format!("<{g}> <{GL}owner> <{owner}> .\n"));
+        }
+        if let Some(visibility) = &visibility {
+            nq.push_str(&format!("<{g}> <{GL}visibility> \"{visibility}\" .\n"));
+        }
+    }
+    store.clear_graph(GraphNameRef::DefaultGraph).map_err(|e| format!("cannot clear the graph descriptions: {e}"))?;
+    store
+        .load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes()))
+        .map_err(|e| format!("the graph descriptions failed to load: {e}"))?;
+    Ok(())
+}
+
 /// `scope`: None proves the whole store (a full rebuild); Some proves just
 /// these statements (an append: what its walk asserted or retracted).
 fn verify_onegraph(store: &Store, scope: Option<&std::collections::HashSet<String>>) -> Outcome {
-    // Discovery typing (default graph, idempotent): the graph's NamedGraph
-    // object, dual-typed — the store does no inference, so both the class and
-    // its NamedGraph parent are stated explicitly.
-    let typing = format!(
-        "<{g}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://repolex.ai/ontology/git-lex/LexHistoryGraph> .\n\
-         <{g}> <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://repolex.ai/ontology/git-lex/NamedGraph> .\n",
-        g = spo_events::LEXHISTORY_GRAPH_IRI
-    );
-    if let Err(e) = store.load_from_reader(RdfFormat::NQuads, Cursor::new(typing.as_bytes())) {
-        return Err(Failure::new(format!("ERROR: one-graph discovery typing failed to load: {e}")));
-    }
+    describe_graphs(store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
 
     if let Some(statements) = scope {
         let checks = match statement_checks(store, statements) {
@@ -1472,7 +1790,7 @@ fn verify_onegraph(store: &Store, scope: Option<&std::collections::HashSet<Strin
     // check, the base-fact count (a SPARQL anti-join), runs alongside it.
     let (counts, base_count) = std::thread::scope(|sc| {
         let pass = sc.spawn(|| history_counts(store));
-        let base = count_q(BASE_COUNT_Q);
+        let base = count_q(&crate::git::scoped(BASE_COUNT_Q));
         (pass.join().unwrap_or_else(|_| Err("the one-pass check panicked".into())), base)
     });
     let counts = match counts {
@@ -1538,8 +1856,8 @@ fn statement_checks(store: &Store, statements: &std::collections::HashSet<String
     use std::collections::HashSet;
 
     const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";
-    let lh = GraphNameRef::from(NamedNodeRef::new_unchecked(spo_events::LEXHISTORY_GRAPH_IRI));
-    let cg = GraphNameRef::from(NamedNodeRef::new_unchecked("https://repolex.ai/git-lex/NamedGraph/commits"));
+    let lh = GraphNameRef::from(NamedNodeRef::new_unchecked(spo_events::lexhistory_graph_iri()));
+    let cg = GraphNameRef::from(NamedNodeRef::new_unchecked(commits_graph_iri()));
     let reifies = NamedNodeRef::new_unchecked("http://www.w3.org/1999/02/22-rdf-syntax-ns#reifies");
     let asserted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_ASSERTED_IN);
     let retracted_in = NamedNodeRef::new_unchecked(spo_events::ONEGRAPH_RETRACTED_IN);
@@ -2283,7 +2601,7 @@ mod batched_rebuild_tests {
 
     const CG: &str = "https://repolex.ai/git-lex/NamedGraph/commits";
     const FT: &str = "https://repolex.ai/git-lex/NamedGraph/filetree/abc";
-    const LH: &str = spo_events::LEXHISTORY_GRAPH_IRI;
+    const LH: &str = "https://repolex.ai/git-lex/LexHistoryGraph";
     const G2: &str = "https://repolex.ai/ontology/git-lex/git2/";
     const GL: &str = "https://repolex.ai/ontology/git-lex/";
     const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
@@ -2399,7 +2717,7 @@ mod batched_rebuild_tests {
             if stale_now {
                 let stale: String = ["gone", "gone2", "gone3"]
                     .iter()
-                    .map(|s| format!("<https://e/{s}> <{GL}title> \"stale\" <{NOW_GRAPH_IRI}> .\n"))
+                    .map(|s| format!("<https://e/{s}> <{GL}title> \"stale\" <{}> .\n", now_graph_iri()))
                     .collect();
                 store.load_from_reader(RdfFormat::NQuads, Cursor::new(stale.as_bytes())).unwrap();
             }
@@ -2408,7 +2726,7 @@ mod batched_rebuild_tests {
         let whole = build(true);
         materialize_now_view(&whole).unwrap();
         let expected = quads(&whole);
-        assert_eq!(expected.iter().filter(|q| q.ends_with(&format!("<{NOW_GRAPH_IRI}>"))).count(), 14);
+        assert_eq!(expected.iter().filter(|q| q.ends_with(&format!("<{}>", now_graph_iri()))).count(), 14);
 
         for batch_quads in [1, 3, 1000] {
             let store = build(true);
@@ -2466,7 +2784,7 @@ mod diffed_git_load_tests {
     fn diffed_load_equals_clear_and_reload() {
         let (c, r, repo) = (g("commits"), g("refs"), g("repo"));
         let (ft_old, ft_new) = (g("filetree/aaa"), g("filetree/bbb"));
-        let lh = spo_events::LEXHISTORY_GRAPH_IRI;
+        let lh = spo_events::lexhistory_graph_iri();
         let int = "^^<http://www.w3.org/2001/XMLSchema#integer>";
         // Before: two commits, a file link from the old HEAD, one branch, and
         // the old HEAD's file tree. Plus history, which the git load never touches.

@@ -530,11 +530,19 @@ pub fn remote_kit_sha(kit_spec: &str) -> Option<String> {
 ///
 /// Returns true on success (and if at least one file was extracted).
 pub fn fetch_kit_from_github(kit_spec: &str, target_dir: &std::path::Path) -> crate::Outcome<bool> {
+    fetch_kit_at(kit_spec, target_dir, None)
+}
+
+/// Fetch a kit at one exact commit when it is known. An archive of `main`
+/// can come back stale for a short while after a push (GitHub caches it), so
+/// kit-update recorded the new commit id over the old files (2026-11-29: a
+/// removed hook stayed installed). Fetching by id gives exactly that commit.
+pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&str>) -> crate::Outcome<bool> {
     let (org, repo, _) = resolve_kit_spec(kit_spec);
-    let url = format!(
-        "https://github.com/{}/{}/archive/refs/heads/main.tar.gz",
-        org, repo
-    );
+    let url = match sha {
+        Some(sha) => format!("https://github.com/{}/{}/archive/{}.tar.gz", org, repo, sha),
+        None => format!("https://github.com/{}/{}/archive/refs/heads/main.tar.gz", org, repo),
+    };
 
     // Extract the tarball directly into target_dir using --strip-components=1
     // to drop the top-level "git-lex-kit-{name}-main/" directory. Extracting
@@ -961,6 +969,84 @@ pub fn compose_agents_hooks(root: &Path) -> ComposedHooks {
         }
     }
     report
+}
+
+/// Does this document say a kit planted it? True when its frontmatter has a
+/// key ending in `kitManaged` (bare, or dotted like `soul.Skill.kitManaged`)
+/// whose value is `true`. Only the frontmatter is read.
+pub fn says_kit_managed(path: &Path) -> bool {
+    let Ok(text) = fs::read_to_string(path) else { return false };
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return false;
+    }
+    for line in lines {
+        if line.trim_end() == "---" {
+            break;
+        }
+        let Some((key, value)) = line.split_once(':') else { continue };
+        let key = key.trim();
+        if (key == "kitManaged" || key.ends_with(".kitManaged"))
+            && value.trim().trim_matches('"') == "true"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Delete every document that says a kit planted it (`kitManaged: true`) and
+/// that no installed kit ships any more: a skill the kit renamed or dropped.
+/// A document without the line is never touched, whatever its name or
+/// folder, so only what a kit delivered can be removed (goodlux, 2026-11-22;
+/// spec 2026_08_26_KITMANAGED_REAP_SPEC). Returns the paths removed,
+/// relative to the repository.
+///
+/// `kit_dirs` must be every installed kit. If any of them is not a complete
+/// fetch (no `kit.yml`), nothing is deleted: a kit that failed to download
+/// would otherwise look like a kit that dropped all its files.
+pub fn remove_dropped_kit_files(root: &Path, kit_dirs: &[PathBuf]) -> Vec<String> {
+    if kit_dirs.is_empty() || kit_dirs.iter().any(|k| !k.join("kit.yml").is_file()) {
+        return Vec::new();
+    }
+    let shipped = |rel: &Path| {
+        kit_dirs.iter().any(|k| {
+            k.join("content").join(rel).is_file() || k.join("scaffold").join(rel).is_file()
+        })
+    };
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = fs::read_dir(dir) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_dir() {
+                // Dot folders hold git, .lex and the harness copies, none of
+                // which are documents.
+                if !name.starts_with('.') && name != "target" && name != "node_modules" {
+                    walk(&path, out);
+                }
+            } else if ft.is_file() && name.ends_with(".md") {
+                out.push(path);
+            }
+        }
+    }
+    let mut docs = Vec::new();
+    walk(root, &mut docs);
+    docs.sort();
+    let mut removed = Vec::new();
+    for doc in docs {
+        let Ok(rel) = doc.strip_prefix(root) else { continue };
+        if shipped(rel) || !says_kit_managed(&doc) {
+            continue;
+        }
+        match fs::remove_file(&doc) {
+            Ok(_) => removed.push(rel.to_string_lossy().to_string()),
+            Err(e) => eprintln!("ERROR: could not remove {}: {e}", rel.display()),
+        }
+    }
+    removed
 }
 
 /// Report from `install_scaffold_files_from_skip_existing`.
@@ -1467,6 +1553,38 @@ mod tests {
         assert!(tmp.join(".git").join("x.kit-latest").exists(), ".git/ never entered");
 
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn a_dropped_kit_file_is_removed_and_an_authored_one_is_not() {
+        let tmp = std::env::temp_dir().join(format!("glx_dropped_{}_{}", std::process::id(), timestamp_now_utc()));
+        let kit = tmp.join(".lex/kit/org/git-lex-kit-soul");
+        let skills = tmp.join("Soul/Skill");
+        std::fs::create_dir_all(kit.join("content/Soul/Skill")).unwrap();
+        std::fs::create_dir_all(&skills).unwrap();
+        std::fs::write(kit.join("kit.yml"), "name: soul\n").unwrap();
+        let managed = "---\nsoul.Skill.kitManaged: true\n---\nbody\n";
+        // Still shipped: stays. Dropped by the kit: goes. Written by the
+        // agent, in the same folder: stays. Says kitManaged only in its
+        // body, not its frontmatter: stays.
+        std::fs::write(kit.join("content/Soul/Skill/soul-kit-journal.md"), managed).unwrap();
+        std::fs::write(skills.join("soul-kit-journal.md"), managed).unwrap();
+        std::fs::write(skills.join("soul-kit-gone.md"), managed).unwrap();
+        std::fs::write(skills.join("mine.md"), "---\nsoul.Skill.title: \"mine\"\n---\nbody\n").unwrap();
+        std::fs::write(skills.join("talks-about-it.md"), "---\ntitle: x\n---\nkitManaged: true\n").unwrap();
+
+        let removed = remove_dropped_kit_files(&tmp, std::slice::from_ref(&kit));
+        assert_eq!(removed, vec!["Soul/Skill/soul-kit-gone.md".to_string()]);
+        assert!(skills.join("soul-kit-journal.md").exists());
+        assert!(skills.join("mine.md").exists());
+        assert!(skills.join("talks-about-it.md").exists());
+
+        // A kit that did not download (no kit.yml) removes nothing.
+        std::fs::write(skills.join("soul-kit-gone.md"), managed).unwrap();
+        std::fs::remove_file(kit.join("kit.yml")).unwrap();
+        assert!(remove_dropped_kit_files(&tmp, std::slice::from_ref(&kit)).is_empty());
+        assert!(skills.join("soul-kit-gone.md").exists());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -1979,11 +2097,18 @@ const ENGINE_IGNORE: &[EngineIgnore] = &[
     EngineIgnore { dir: ".ravel/", legacy: Some(&["oxigraph", "transcripts"]) },
     // Pan adopts the pocket young; defensive single entry.
     EngineIgnore { dir: ".pan/", legacy: Some(&["oxigraph"]) },
+    // Punctum was born after the pocket law: only `.punctum/_ignore/` ever
+    // held its store, so there is no legacy path to wait for (th34's copia
+    // run, 2026-11-28: without it, `git lex save` committed Punctum's store).
+    EngineIgnore { dir: ".punctum/", legacy: Some(&[]) },
 ];
 
 /// git-lex's own pocket entry. UNCONDITIONAL: the legacy store lived under
 /// `.git/lex/`, never loose in `.lex/`, so there is nothing to gate on.
 const LEX_POCKET_IGNORE: &str = ".lex/_ignore/";
+
+/// Any folder named `_ignore`, at any depth: every engine's pocket.
+const ANY_POCKET_IGNORE: &str = "_ignore/";
 
 /// The ignore entries to emit for this repo's ACTUAL layout: git-lex's own
 /// pocket first, then each engine at whole-dir or narrow pocket form per the
@@ -1991,7 +2116,13 @@ const LEX_POCKET_IGNORE: &str = ".lex/_ignore/";
 /// law and surface LOUD in git status — gating on dir-emptiness instead of
 /// the known list would hide them forever (dedup-hides-errors disease).
 fn engine_ignore_entries(root: &Path) -> Vec<String> {
-    let mut entries = vec![LEX_POCKET_IGNORE.to_string()];
+    // Every machine-local store lives in a folder named `_ignore` (the
+    // pocket law). One pattern line covers them all, at any depth, so a new
+    // engine's pocket is ignored the day it appears, with no list to update
+    // (Punctum's store was committed in nine souls because the list below
+    // had no line for it, 2026-11-28). The named lines stay for readers and
+    // for engines whose stores are not yet in a pocket.
+    let mut entries = vec![ANY_POCKET_IGNORE.to_string(), LEX_POCKET_IGNORE.to_string()];
     for e in ENGINE_IGNORE {
         let flipped = match e.legacy {
             None => false,

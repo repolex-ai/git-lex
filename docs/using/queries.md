@@ -2,7 +2,7 @@
 
 Two querying doors:
 
-- **`git lex query "SPARQL"`** — your soul's synced store, through
+- **`git lex sparql "SPARQL"`** — your soul's synced store, through
   [gitlexd](gitlexd.md): current documents, files, commits, and the full
   history of every statement. The query is tied to the repository your
   session started in, whatever directory the shell is in now. Starts
@@ -44,16 +44,19 @@ missing data, ask the graph what vocabulary it actually uses:
 SELECT DISTINCT ?p WHERE { ?s ?p ?o } ORDER BY ?p
 ```
 
-Both doors search across all graphs by default, so a bare `?s ?p ?o`
-matches everything. The store keeps its data in **named** graphs; name one
-with `GRAPH <…> { … }` to keep to it: current state lives in
-`<https://repolex.ai/git-lex/NamedGraph/now>`, history in
-`<https://repolex.ai/git-lex/LexHistoryGraph>`, commits in
-`<https://repolex.ai/git-lex/NamedGraph/commits>`.
+`git lex query` shows how things stand now by default: a bare `?s ?p ?o`
+matches your current documents and files, and the list of the store's
+graphs (`?g a git-lex:NamedGraph`). History, git itself and the ontology
+are read by naming their graph. (`git lex direct` builds a fresh view and
+searches all of it.) The store keeps its data in **named** graphs; name one
+with `GRAPH <…> { … }`, written short: current state lives in
+`<git-lex/NamedGraph/now>`, history in
+`<git-lex/LexHistoryGraph>`, commits in
+`<git-lex/NamedGraph/commits>`.
 
 ## Every Named Graph, and Which Door Has It
 
-All graph names share the base `https://repolex.ai/git-lex/NamedGraph/`
+Graph names are written short and are read as being in the store that is asked; most are under `git-lex/NamedGraph/`
 except the history graph, which has its own IRI.
 
 | Graph | Holds | `git lex direct` | `git lex query` |
@@ -66,11 +69,11 @@ except the history graph, which has its own IRI.
 | `filetree` | Every file at the newest commit, as index entries addressed by path (`git2/IndexEntry/<path>`) | the current HEAD | the last synced commit |
 | `repo-ontology` | The installed kits' schema, queryable | no | yes |
 
-The `repo-ontology` graph contains the ontology of every installed kit, loaded as data. It answers queries like "what fields can a Journal carry?" without reading TTL files directly:
+The `repo-ontology` graph contains the ontology of every installed kit, loaded as data and reloaded from `.lex/ontology/` on every sync. It answers queries like "what fields can a Journal carry?" without reading TTL files directly:
 
 ```sparql
 SELECT ?property ?range WHERE {
-  GRAPH <https://repolex.ai/git-lex/NamedGraph/repo-ontology> {
+  GRAPH <git-lex/NamedGraph/repo-ontology> {
     ?property rdfs:domain soul:Journal .
     OPTIONAL { ?property rdfs:range ?range }
   }
@@ -81,25 +84,30 @@ It lives only in the synced store (it is loaded at `init` and `kit-update`),
 so this query runs through `git lex query` — `git lex direct` returns zero rows
 for it.
 
-## Saved Queries
+## Stored Queries
 
-A query you run frequently does not need to be retyped. `git lex query <name>`
-runs the query saved at `.lex/query/<name>.md`:
+A query you run often is saved as a Query document, and run by its id,
+exactly as stored, in quotes:
 
 ```bash
-git lex query recent      # runs .lex/query/recent.md
-git lex query things
+git lex query                                  # list them, with their service
+git lex query '<soul/Query/soul-kit-recent>'            # run one
+git lex query '<copia/Query/being-description>' being=sylkie-glitch
 ```
 
-A saved query is plain Markdown. **The first fenced code block is the query**;
-everything else in the file is documentation for the query — what it
-answers, parameters to edit, and how it is structured. Frontmatter, if present, is
-skipped. A file with no code fence is treated entirely as the query.
+The quotes matter: in a shell, `<` on its own reads a file.
+
+A stored query lives in its kit's `Query/` folder (`Soul/Query/recent.md` has
+the id `<soul/Query/soul-kit-recent>`). **The first fenced code block is the query**;
+everything else in the document says what it answers. Its frontmatter names
+the service it runs against, and may declare parameters:
 
 ````markdown
-# What changed lately
-
-Documents by their last change, newest first.
+---
+soul.Query.id: <soul/Query/soul-kit-recent>
+soul.Query.title: "What changed lately"
+soul.Query.service: "git-lex"
+---
 
 ```sparql
 SELECT ?doc ?date
@@ -109,22 +117,14 @@ LIMIT 20
 ```
 ````
 
-Two starters — `things` (every typed thing in the repo, counted by class) and
-`recent` (documents by last change) — are written into `.lex/query/` the first
-time the folder is created. After that the folder is fully user-managed: `init` and
-`kit-update` never overwrite what is in it. Save custom queries
-alongside them as `.lex/query/<name>.md`.
+`service` is required: `git-lex`, `pan`, `ravel`, `horae`, `punctum` or
+`syrinx`. git-lex runs only `git-lex` queries. Any other is refused with the
+command that runs it, `syrinx query '<id>'`. Syrinx, Pan, Ravel and Horae
+fetch stored queries from gitlexd (`GET` and `POST /git-lex/{org}/{store}/query`)
+and run their own.
 
-Anything that is not a saved-query name runs as SPARQL text, so inline queries
-work seamlessly. A name-shaped argument that matches no file lists what
-is available:
-
-```
-No stored query named 'recnt'. Available: recent, things
-```
-
-Saved queries run through either door: `git lex query <name>` asks the
-soul's store, `git lex direct <name>` the live view of the working tree.
+SPARQL you type runs with `git lex sparql "..."`, or `git lex direct "..."`
+for the live working tree.
 
 ## Starters
 
@@ -145,7 +145,7 @@ SELECT ?fromFile ?toFile WHERE { ?fromFile md:linksTo ?toFile } LIMIT 20
 
 # Which documents link to a specific file (bridging File plane to Thing plane)
 SELECT ?doc ?fromFile WHERE {
-  ?fromFile md:linksTo <https://repolex.ai/git-lex/File/Soul/Note/example.md> .
+  ?fromFile md:linksTo <git-lex/File/Soul/Note/example.md> .
   OPTIONAL { ?doc git-lex:fileId ?fromFile }
 }
 
@@ -155,7 +155,7 @@ SELECT ?c WHERE { ?c a git2:Commit } LIMIT 5
 
 ## History: "When did this change, and who changed it?"
 
-Run with `git lex query` (or any SPARQL client against gitlexd) — not
+Run with `git lex sparql` (or any SPARQL client against gitlexd) — not
 `git lex direct`, which has no history. Replace `day-56` with any fragment of the
 document's IRI:
 
@@ -165,7 +165,7 @@ PREFIX gl:  <https://repolex.ai/ontology/git-lex/>
 PREFIX g2:  <https://repolex.ai/ontology/git-lex/git2/>
 
 SELECT ?when ?event ?doc ?property ?value ?author WHERE {
-  GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> {
+  GRAPH <git-lex/LexHistoryGraph> {
     { ?e rdf:reifies <<( ?doc ?property ?value )>> ; gl:assertedIn ?c .
       BIND("ASSERT" AS ?event) }
     UNION
@@ -173,7 +173,7 @@ SELECT ?when ?event ?doc ?property ?value ?author WHERE {
       BIND("RETRACT" AS ?event) }
     FILTER(CONTAINS(STR(?doc), "day-56"))
   }
-  GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> {
+  GRAPH <git-lex/NamedGraph/commits> {
     ?c g2:ordinalDerived ?ordinal ; g2:author ?sig .
     ?sig g2:xsdDateTimeDerived ?when .
     OPTIONAL { ?sig g2:signatureName ?author }
@@ -194,19 +194,19 @@ PREFIX gl:  <https://repolex.ai/ontology/git-lex/>
 PREFIX g2:  <https://repolex.ai/ontology/git-lex/git2/>
 
 SELECT ?doc ?property ?value ?born (MIN(?retracted) AS ?died) WHERE {
-  GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> {
+  GRAPH <git-lex/LexHistoryGraph> {
     ?e1 rdf:reifies <<( ?doc ?property ?value )>> ; gl:assertedIn ?ca .
     FILTER(CONTAINS(STR(?doc), "SOUL.md"))
   }
-  GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> {
+  GRAPH <git-lex/NamedGraph/commits> {
     ?ca g2:ordinalDerived ?oa ; g2:author ?sigA .
     ?sigA g2:xsdDateTimeDerived ?born .
   }
   OPTIONAL {
-    GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> {
+    GRAPH <git-lex/LexHistoryGraph> {
       ?e2 rdf:reifies <<( ?doc ?property ?value )>> ; gl:retractedIn ?cr .
     }
-    GRAPH <https://repolex.ai/git-lex/NamedGraph/commits> {
+    GRAPH <git-lex/NamedGraph/commits> {
       ?cr g2:ordinalDerived ?or ; g2:author ?sigR .
       ?sigR g2:xsdDateTimeDerived ?retracted .
     }

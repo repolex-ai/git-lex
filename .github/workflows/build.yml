@@ -51,7 +51,7 @@ jobs:
         run: |
           mkdir -p dist
           cp target/${{ matrix.target }}/release/git-lex dist/
-          cp target/${{ matrix.target }}/release/git-lex-serve dist/
+          cp target/${{ matrix.target }}/release/gitlexd dist/
           cp LICENSE README.md dist/
           cd dist
           tar czf ../git-lex-${{ matrix.target }}.tar.gz *
@@ -61,7 +61,7 @@ jobs:
         run: |
           mkdir -p plugin-bin-layout/bin/${{ matrix.target }}
           cp target/${{ matrix.target }}/release/git-lex plugin-bin-layout/bin/${{ matrix.target }}/
-          cp target/${{ matrix.target }}/release/git-lex-serve plugin-bin-layout/bin/${{ matrix.target }}/
+          cp target/${{ matrix.target }}/release/gitlexd plugin-bin-layout/bin/${{ matrix.target }}/
 
       - name: Upload tarball artifact
         uses: actions/upload-artifact@v4
