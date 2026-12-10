@@ -158,7 +158,7 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     // What is fetched and written to repo.yml: the kit at the ref given, at
     // the ref repo.yml already holds it at, or at its newest release. The
     // base kit is not listed in repo.yml and follows its main branch.
-    let kit_install = if kit_spec == BASE_KIT {
+    let kit_install = if git_lex::is_base_kit(&root, &kit_spec) {
         kit_spec.clone()
     } else {
         let listed = git_lex::RepoYml::load(&root).domain_kit();
@@ -248,7 +248,7 @@ fn run_init(args: InitArgs) -> Outcome<Report> {
     // Scaffold copy puts kit ontologies into .lex/ontology/ which
     // get_kit_types() needs to read for folder/template creation.
     {
-        let (base_org, base_repo, _) = resolve_kit_spec(BASE_KIT);
+        let (base_org, base_repo, _) = resolve_kit_spec(&git_lex::base_kit_spec(&root));
         let base_kit_dir = lex_dir.join("kit").join(&base_org).join(&base_repo);
         let mut scaffold_count = install_scaffold_files_from(&base_kit_dir);
 
@@ -452,13 +452,15 @@ fn fetch_kits(lex_dir: &std::path::Path, kit_name: &str, kit_spec: &str, org: &s
     let lex_kit_root = lex_dir.join("kit");
     let _ = fs::remove_dir_all(&lex_kit_root);
 
-    // Always install base kit.
-    let (base_org, base_repo, _) = resolve_kit_spec(BASE_KIT);
+    // Always install the base kit: the one repo.yml names (a second init
+    // of a repository that uses another), else the default.
+    let base = lex_dir.parent().map(git_lex::base_kit_spec).unwrap_or_else(|| BASE_KIT.to_string());
+    let (base_org, base_repo, _) = resolve_kit_spec(&base);
     let base_dir = lex_kit_root.join(&base_org).join(&base_repo);
     fs::create_dir_all(&base_dir).ok();
     println!("Downloading base kit {}/{}...", base_org, base_repo);
-    let base_sha = git_lex::kit::remote_kit_sha(BASE_KIT);
-    if git_lex::kit::fetch_kit_at(BASE_KIT, &base_dir, base_sha.as_deref())? {
+    let base_sha = git_lex::kit::remote_kit_sha(&base);
+    if git_lex::kit::fetch_kit_at(&base, &base_dir, base_sha.as_deref())? {
         if let Some(sha) = &base_sha {
             git_lex::kit::record_kit_sha(&base_dir, sha);
         }

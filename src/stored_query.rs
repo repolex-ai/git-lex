@@ -72,7 +72,7 @@ pub fn canonical_sparql(root: Option<&Path>, text: &str) -> Result<String, Strin
 pub fn kit_query_dirs(root: &Path) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     for spec in crate::installed_kit_specs(root) {
-        let short = if spec == crate::BASE_KIT {
+        let short = if crate::is_base_kit(root, &spec) {
             crate::BASE_ONTOLOGY_FOLDER.to_string()
         } else {
             crate::resolve_kit_spec(&spec).2

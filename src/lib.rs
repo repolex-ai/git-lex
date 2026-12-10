@@ -548,6 +548,10 @@ pub struct RepoYml {
     pub name: Option<String>,
     #[serde(default)]
     pub kit: Option<String>,
+    /// The base kit this repository uses in place of the default one, as
+    /// `org/repo` or `org/repo@ref`. Absent in nearly every repository.
+    #[serde(default)]
+    pub base_kit: Option<String>,
     #[serde(default)]
     pub agent_name: Option<String>,
     #[serde(default)]
@@ -1413,6 +1417,38 @@ pub fn is_kit_name(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod base_kit_tests {
+    use super::*;
+
+    #[test]
+    fn the_base_kit_is_the_one_repo_yml_names_else_the_default() {
+        let root = std::env::temp_dir().join(format!("git-lex-base-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join(".lex")).unwrap();
+        let yml = root.join(".lex").join("repo.yml");
+
+        std::fs::write(&yml, "name: x\nkit: repolex-ai/git-lex-kit-soul\n").unwrap();
+        assert_eq!(base_kit_spec(&root), BASE_KIT);
+        assert!(is_base_kit(&root, "base"));
+        assert!(is_base_kit(&root, "repolex-ai/git-lex-kit-base@v1.0.0"));
+        assert!(!is_base_kit(&root, "soul"));
+        assert_eq!(installed_kit_specs(&root)[0], BASE_KIT);
+
+        // Held at a ref: still the base kit, and listed as written.
+        std::fs::write(&yml, "name: x\nkit: repolex-ai/git-lex-kit-soul\nbase_kit: repolex-ai/git-lex-kit-base@v0.1.0\n").unwrap();
+        assert!(is_base_kit(&root, BASE_KIT));
+        assert_eq!(installed_kit_specs(&root)[0], "repolex-ai/git-lex-kit-base@v0.1.0");
+
+        // A fork: the default is then not this repository's base kit.
+        std::fs::write(&yml, "name: x\nkit: repolex-ai/git-lex-kit-soul\nbase_kit: acme/their-base\n").unwrap();
+        assert!(is_base_kit(&root, "acme/their-base@main"));
+        assert!(!is_base_kit(&root, BASE_KIT));
+        assert_eq!(installed_kit_specs(&root), vec!["acme/their-base", "repolex-ai/git-lex-kit-soul"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
 mod kit_name_tests {
     use super::is_kit_name;
 
@@ -1469,8 +1505,26 @@ pub fn resolve_kit_spec(spec: &str) -> (String, String, String) {
     }
 }
 
-/// The base kit: installed in every git-lex repo, never listed in repo.yml.
+/// The default base kit. Every git-lex repo has a base kit installed; this
+/// is the one it is unless `.lex/repo.yml` names another under `base_kit:`.
 pub const BASE_KIT: &str = "repolex-ai/git-lex-kit-base";
+
+/// The base kit of the repository at `root`, as written: `base_kit:` from
+/// `.lex/repo.yml` (a fork of the base kit, or the base kit held at a ref),
+/// else the default.
+pub fn base_kit_spec(root: &std::path::Path) -> String {
+    match RepoYml::load(root).base_kit.as_deref().map(str::trim) {
+        Some(spec) if !spec.is_empty() => spec.to_string(),
+        _ => BASE_KIT.to_string(),
+    }
+}
+
+/// Whether `spec` names the base kit of the repository at `root`, whatever
+/// ref either carries.
+pub fn is_base_kit(root: &std::path::Path, spec: &str) -> bool {
+    let ((org, repo, _), (base_org, base_repo, _)) = (resolve_kit_spec(spec), resolve_kit_spec(&base_kit_spec(root)));
+    org == base_org && repo == base_repo
+}
 
 /// The folder under `.lex/ontology/` the base kit's vocabulary lives in. Every
 /// other kit's folder is its short name (`soul`, `copia`).
@@ -1491,7 +1545,7 @@ pub const BASE_ONTOLOGY_FOLDERS: [&str; 2] = [BASE_ONTOLOGY_FOLDER, SUBTEXTURE_O
 /// `optional_kits:` sorted. What happens to sit on disk is never consulted.
 pub fn installed_kit_specs(root: &std::path::Path) -> Vec<String> {
     let ry = RepoYml::load(root);
-    let mut all = vec![BASE_KIT.to_string()];
+    let mut all = vec![base_kit_spec(root)];
     let mut rest: Vec<String> = ry.optional_kits.clone();
     rest.sort();
     for spec in ry.domain_kit().into_iter().chain(rest) {
@@ -1516,7 +1570,7 @@ pub fn installed_ontology_dirs(root: &std::path::Path) -> Vec<(String, PathBuf)>
     let mut out: Vec<(String, PathBuf)> = installed_kit_specs(root)
         .iter()
         .flat_map(|spec| {
-            if spec == BASE_KIT {
+            if is_base_kit(root, spec) {
                 BASE_ONTOLOGY_FOLDERS.iter().map(|f| f.to_string()).collect()
             } else {
                 vec![resolve_kit_spec(spec).2]
@@ -1775,7 +1829,7 @@ pub fn prefix_bindings_at(root: Option<&std::path::Path>) -> Vec<(String, String
     let mut kit_prefixes: Vec<(String, String)> = Vec::new();
     if let Some(r) = root {
         // The base kit's prefixes are the fixed defaults below.
-        for spec in installed_kit_specs(r).into_iter().filter(|k| k != BASE_KIT) {
+        for spec in installed_kit_specs(r).into_iter().filter(|k| !is_base_kit(r, k)) {
             let (_, _, short) = resolve_kit_spec(&spec);
             // A declared kit with no ontology on disk contributes nothing.
             if installed_kit_ontology_dir(r, &spec).is_none() {

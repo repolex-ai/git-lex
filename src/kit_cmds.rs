@@ -23,7 +23,7 @@ use crate::shacl::{build_shacl_shapes, parse_shacl_hints};
 use git_lex::kit::ensure_engine_gitignore;
 #[cfg(test)]
 use git_lex::kit::{ENGINE_GITIGNORE_BEGIN, ENGINE_GITIGNORE_END};
-use git_lex::{require_git_root, BASE_KIT};
+use git_lex::require_git_root;
 
 // ─── kit-update ────────────────────────────────────────────────
 
@@ -412,9 +412,6 @@ fn hold_kit_at(root: &std::path::Path, kit_arg: Option<&str>, at: &str) -> Outco
         return Err(Failure::new(format!("'{at}' cannot be a tag, branch or commit name.")));
     }
     let (org, repo, _) = resolve_kit_spec(kit);
-    if format!("{org}/{repo}") == git_lex::BASE_KIT {
-        return Err(Failure::new("The base kit is not listed in .lex/repo.yml and cannot be held at a ref yet. It follows its main branch."));
-    }
     let installed = collect_kits_for_update(root, None)?;
     if !installed.iter().any(|k| {
         let (o, r, _) = resolve_kit_spec(k);
@@ -433,6 +430,17 @@ fn hold_kit_at(root: &std::path::Path, kit_arg: Option<&str>, at: &str) -> Outco
     match git_lex::kit::set_kit_ref(&repo_yml, &format!("{org}/{repo}"), at) {
         Ok(true) => {
             println!("Kit '{org}/{repo}' is now held at {at} (written to .lex/repo.yml).");
+            Ok(())
+        }
+        // The default base kit has no line of its own until it is held.
+        Ok(false) if git_lex::is_base_kit(root, &format!("{org}/{repo}")) => {
+            let mut text = fs::read_to_string(&repo_yml).map_err(|e| Failure::new(format!("cannot read .lex/repo.yml: {e}")))?;
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("base_kit: {org}/{repo}@{at}\n"));
+            fs::write(&repo_yml, text).map_err(|e| Failure::new(format!("cannot write .lex/repo.yml: {e}")))?;
+            println!("The base kit '{org}/{repo}' is now held at {at} (written to .lex/repo.yml as base_kit:).");
             Ok(())
         }
         Ok(false) => Err(Failure::new(format!("Kit '{org}/{repo}' is installed but its line in .lex/repo.yml could not be found. Nothing was changed."))),
@@ -970,7 +978,7 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
 
     // Also refuse if it's the domain or base kit — those install via init,
     // not kit-add.
-    if canonical_spec == BASE_KIT {
+    if git_lex::is_base_kit(&root, &canonical_spec) {
         return Err(Failure::new(format!("Kit '{}' is the base kit — installed implicitly by `git lex init`. Cannot kit-add.", canonical_spec)));
     }
     if let Some(domain) = git_lex::RepoYml::load(&root).domain_kit() {
@@ -1081,7 +1089,7 @@ pub(crate) fn cmd_kit_remove(kit_spec: String, force: bool) -> Outcome {
     let canonical_spec = format!("{}/{}", org, repo);
 
     // Refuse to remove the base or domain kit.
-    if canonical_spec == BASE_KIT {
+    if git_lex::is_base_kit(&root, &canonical_spec) {
         return Err(Failure::new("Cannot remove the base kit."));
     }
     if let Some(domain) = git_lex::RepoYml::load(&root).domain_kit() {
@@ -1548,7 +1556,7 @@ mod update_scope_tests {
         let root = tmp_repo("base", THREE_KITS);
         let rebuild = collect_kits_for_update(&root, None).unwrap();
         assert!(
-            rebuild.iter().any(|k| k == BASE_KIT),
+            rebuild.iter().any(|k| k == git_lex::BASE_KIT),
             "base kit missing from rebuild scope: {:?}",
             rebuild
         );

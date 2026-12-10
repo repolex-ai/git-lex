@@ -199,8 +199,8 @@ pub fn remove_optional_kit(path: &std::path::Path, spec: &str) -> std::io::Resul
     Ok(())
 }
 
-/// Set the ref a kit is held at, in repo.yml: its `kit:` line or its entry
-/// under `optional_kits:` becomes `<kit>@<at>`. Only that one value is
+/// Set the ref a kit is held at, in repo.yml: its `kit:` or `base_kit:`
+/// line, or its entry under `optional_kits:`, becomes `<kit>@<at>`. Only that one value is
 /// rewritten; every other line, comment and the value's own spelling of the
 /// kit (short or `org/repo`) stay as they were. Returns whether the kit was
 /// found in the file.
@@ -217,6 +217,9 @@ pub fn set_kit_ref(path: &std::path::Path, kit: &str, at: &str) -> std::io::Resu
         let lead = if indent.is_empty() && trimmed.starts_with("kit:") {
             in_optional = false;
             Some("kit:")
+        } else if indent.is_empty() && trimmed.starts_with("base_kit:") {
+            in_optional = false;
+            Some("base_kit:")
         } else if indent.is_empty() && !trimmed.is_empty() && !trimmed.starts_with('#') {
             in_optional = trimmed.starts_with("optional_kits:");
             None
@@ -2129,6 +2132,10 @@ mod tests {
             fs::read_to_string(&path).unwrap(),
             "# a comment\nname: x\nkit: repolex-ai/git-lex-kit-soul@v1.2.0  # the main kit\nkitchen: untouched\noptional_kits:\n  - copia@main\n  - \"acme/their-kit@0123abc\"\nsubstrates:\n  - copia\n"
         );
+        // The base kit's own line is rewritten the same way.
+        fs::write(&path, "name: x\nbase_kit: acme/their-base\nkit: soul\n").unwrap();
+        assert!(set_kit_ref(&path, "acme/their-base", "v2").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "name: x\nbase_kit: acme/their-base@v2\nkit: soul\n");
         // A kit that is not listed changes nothing.
         let now = fs::read_to_string(&path).unwrap();
         assert!(!set_kit_ref(&path, "ravel", "v1").unwrap());
