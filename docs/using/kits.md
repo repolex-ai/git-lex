@@ -40,6 +40,13 @@ moved from and to, or that it was already current (or that it could not tell,
 when GitHub could not be asked), and records the commit it installed in
 `.lex/kit/<org>/<repo>/.kit-sha`.
 
+`git lex init` and `git lex kit-add` install a kit at its newest release:
+the highest tag of the form `v1.2.3` in the kit's repository. The release is
+written into `.lex/repo.yml` as `<kit>@<tag>`, and the kit stays there until
+you move it. Name a ref yourself to choose another (`--kit soul@v0.3.0`,
+`kit-add copia@main`). A kit with no release yet is installed from `main`
+and written with no ref.
+
 A kit with no ref follows `main`: a push to its `main` branch reaches the
 repository at its next `kit-update`. To hold a kit where it is, give it a
 ref: `git lex kit-update <kit> --to <tag, branch or commit>` checks that the

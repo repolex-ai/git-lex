@@ -86,7 +86,12 @@ fn replace_dir(new: &std::path::Path, old: &std::path::Path) -> Outcome<bool> {
 /// folders are created only for `new_kit`, the kit being added.
 fn regenerate_installed_kits(root: &std::path::Path, new_kit: Option<&str>) -> Outcome {
     for spec in git_lex::installed_kit_specs(root) {
-        regenerate_kit_artifacts(&spec, root, new_kit == Some(spec.as_str()))?;
+        // Compared as kits, not as text: a listed kit may carry a ref.
+        let is_new = new_kit.is_some_and(|n| {
+            let ((no, nr, _), (o, r, _)) = (resolve_kit_spec(n), resolve_kit_spec(&spec));
+            no == o && nr == r
+        });
+        regenerate_kit_artifacts(&spec, root, is_new)?;
     }
     Ok(())
 }
@@ -963,8 +968,13 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
         }
     }
 
-    println!("Fetching '{}' from GitHub...", canonical_spec);
-    let kit_dir = match fetch_and_validate_optional_kit(&canonical_spec)? {
+    // The ref given, else the kit's newest release, else its main branch.
+    let install = git_lex::kit::install_spec(&kit_spec, None)?;
+    match git_lex::split_kit_ref(&install).1 {
+        Some(at) => println!("Fetching '{}' at {} from GitHub...", canonical_spec, at),
+        None => println!("Fetching '{}' from GitHub (no release yet, following its main branch)...", canonical_spec),
+    }
+    let kit_dir = match fetch_and_validate_optional_kit(&install)? {
         KitFetchOutcome::Ready(p) => p,
         KitFetchOutcome::FetchFailed => {
             return Err(Failure::new([format!("Failed to fetch kit '{}' from GitHub.", canonical_spec), format!("Check that https://github.com/{}/{} exists and is reachable.", org, repo)].join("\n")));
@@ -984,10 +994,10 @@ pub(crate) fn cmd_kit_add(kit_spec: String) -> Outcome {
     // are installed" (#17), so the artifacts below are generated for a kit
     // that is already listed.
     let repo_yml = lex_dir.join("repo.yml");
-    if let Err(e) = append_optional_kit(&repo_yml, &canonical_spec) {
+    if let Err(e) = append_optional_kit(&repo_yml, &install) {
         return Err(Failure::new([format!("fatal: could not record '{}' in .lex/repo.yml: {}", canonical_spec, e), format!("The kit was fetched but NOT installed. Fix the file and run `git lex kit-add {}` again.", canonical_spec)].join("\n")));
     }
-    println!("Recorded '{}' under optional_kits in .lex/repo.yml.", canonical_spec);
+    println!("Recorded '{}' under optional_kits in .lex/repo.yml.", install);
 
     // Install scaffold. For a new optional kit nothing should exist locally
     // yet, so this is almost entirely fresh-install — but if the agent has
