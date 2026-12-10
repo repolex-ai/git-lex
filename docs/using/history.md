@@ -3,30 +3,32 @@
 Most databases overwrite data in place. Git-lex does not: every fact that ever entered or
 left the graph is preserved as an event tied to the commit that caused it.
 
-Concretely, `git lex sync` walks your commits and records each fact change
-as an **assert** event ("this fact became true") or a **retract** event
-("this fact stopped being true"), each pointing at its Git commit — so
-every event carries an author and timestamp automatically. (`git lex save` writes and
-commits; `git lex sync` updates the persistent graph store.)
+The store that `git lex sync` keeps holds how things stand now. History is
+a much larger graph that few questions need, so it is built only when you
+ask for it, with `git lex history-graph`. That walks your commits and
+records each fact change as an **assert** event ("this fact became true")
+or a **retract** event ("this fact stopped being true"), each pointing at
+its Git commit, so every event carries an author and a time.
 
-Renaming or moving a file does not churn its facts — a document's identity
+Renaming or moving a file does not churn its facts: a document's identity
 is its `id`, not its path, so a pure move records only the document-to-file
 link changing.
 
-## Where History Answers: `git lex query`
+## Where History Answers: `git lex history-graph`
 
-History lives in the **synced store**, which [gitlexd](gitlexd.md) holds:
+```bash
+git lex history-graph                 # build it, or bring it up to date
+git lex history-graph "SELECT ..."    # bring it up to date, then ask it
+```
 
-- **`git lex query`** — Yes. It asks gitlexd, which answers from the
-  synced store.
-- **`git lex direct`** — **No.** It rebuilds a fresh view of your working
-  tree and does not open the synced store, so a history pattern there returns
-  zero rows.
+History lives in a store of its own, under `.lex/_ignore/history/`. The
+first run reads every commit; later runs add only the new ones. Neither
+`git lex sparql` nor `git lex direct` reads it.
 
-History sits in one named graph, `<git-lex/LexHistoryGraph>`. A pattern
-with no GRAPH clause sees only how things stand now, so a history pattern
-goes inside `GRAPH <git-lex/LexHistoryGraph> { ... }`. The ready-made history queries in [Querying](queries.md)
-provide templates for this.
+In that store, history sits in one named graph,
+`<git-lex/LexHistoryGraph>`, and git's own commits, refs and files sit
+beside it in `<git-lex/NamedGraph/commits>`, `refs`, `repo` and `filetree`.
+A history pattern goes inside `GRAPH <git-lex/LexHistoryGraph> { ... }`.
 
 ## The Event Model and Joins
 
@@ -50,21 +52,18 @@ chronicles (an RDF 1.2 triple term), and its commit:
 ?e2 rdf:reifies <<( ?s ?p ?o )>> ; git-lex:retractedIn ?r .
 ```
 
-Current state remains fast and lightweight: what is true right now is stored as plain
-triples, so `?s ?p ?o` answers current questions without evaluating reification.
+What is true right now is in the main store as plain triples, so
+`git lex sparql` answers current questions without any of this.
 
 ## History Tracks the Main Branch
 
 Git-lex records the semantic history of the project as a whole: the
-default branch (`main`). Running `sync` on feature branches is refused. Branch experiments
+default branch (`main`). Running `sync` or `history-graph` on a feature branch is refused. Branch experiments
 belong to Git; they enter the knowledge graph's history when they merge into `main`,
 providing a single, unified timeline of repository state.
 
 ## Rebuilding
 
-The store is derived, never the source of truth. `sync` normally appends
-incrementally from where it left off, reporting where the time went phase by phase.
-A rewritten history (such as a git reset or rebase) triggers a loud full rebuild
-automatically. To force a rebuild from scratch by hand, stop `gitlexd`, delete
-`.lex/_ignore/oxigraph`, and run `git lex sync` — the whole graph is
-re-derived from your Git commit history.
+Both stores are derived, never the source of truth. `git lex sync --rebuild`
+builds the main store again from the files. To build history again from the
+first commit, delete `.lex/_ignore/history/` and run `git lex history-graph`.

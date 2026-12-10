@@ -444,12 +444,14 @@ fn query_guide(m: &Model) -> String {
 - Optional properties are often absent on real documents (many have no title).
   Put them in `OPTIONAL { }`, or the documents without them silently drop out.
 - A query with no GRAPH sees how things stand now: your documents and one
-  `git-lex:File` per file. Everything else is read by naming its graph, written
-  short: `GRAPH <git-lex/LexHistoryGraph>` for every past statement,
+  `git-lex:File` per file. The ontology is read by naming its graph, written
+  short: `GRAPH <git-lex/NamedGraph/repo-ontology>`.
+- What the repository said at earlier commits is not in the store. `git lex
+  history-graph '<query>'` builds it on request and asks it:
+  `GRAPH <git-lex/LexHistoryGraph>` for every past statement, and
   `GRAPH <git-lex/NamedGraph/commits>` (also `refs`, `repo`, `filetree`) for git
   itself (`git2:Commit`, `git2:Signature`, `git2:Blob`, `git2:IndexEntry`,
-  `git2:Branch`, `git2:Repository`, `git-lex:Repo`), and
-  `GRAPH <git-lex/NamedGraph/repo-ontology>` for the ontology.
+  `git2:Branch`, `git2:Repository`, `git-lex:Repo`).
 - Write this store's addresses short: `<soul/Note/my-id>`, not a full
   `https://...` address. A short address means: in the store being asked.
 - `?g a git-lex:NamedGraph` lists the store's graphs.

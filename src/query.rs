@@ -298,7 +298,28 @@ pub(crate) fn cmd_query(name: Option<String>, params: Vec<String>, json: bool) -
 
 /// `git lex sparql "<text>"`: SPARQL typed on the command line, asked of the
 /// soul's own store through gitlexd.
+/// `git lex history-graph "<sparql>"`: bring the history store up to HEAD
+/// and run the query against it, in this process.
+pub(crate) fn cmd_history_query(query: String, json: bool) -> Outcome {
+    let root = git_lex::require_git_root()?;
+    let dir = git_lex::layout::history_store_dir(&root);
+    git_lex::sync::build_history_into(&dir, None)?;
+    let store = Store::open(&dir)
+        .map_err(|e| Failure::new(format!("fatal: cannot open the history store at {}: {e}", dir.display())))?;
+    run_query(&store, &query, "history", json)
+}
+
+/// The graphs sync once built and no longer does, as a query names them.
+const HISTORY_GRAPH_NAMES: [&str; 5] =
+    ["LexHistoryGraph", "NamedGraph/commits", "NamedGraph/refs", "NamedGraph/repo>", "NamedGraph/filetree"];
+
 pub(crate) fn cmd_sparql(query: String, json: bool) -> Outcome {
+    if HISTORY_GRAPH_NAMES.iter().any(|name| query.contains(name)) {
+        eprintln!(
+            "note: this query names the history graph or one of git's graphs. Sync no longer builds them, \
+             so the store has none. Ask them with `git lex history-graph \"<query>\"`."
+        );
+    }
     let soul = git_lex::gitlexd::session::session_soul().map_err(|e| Failure::new(e.to_string()))?;
     run_through_gitlexd(&soul, query, json)
 }
