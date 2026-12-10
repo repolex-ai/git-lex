@@ -427,6 +427,22 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>) -> Outcome {
         let kit_dir = git_lex::layout::kit_dir(&root, &org, &repo);
         let before = installed_kit_sha(&kit_dir);
         let remote = remote_kit_sha(spec);
+        if let Some(at) = git_lex::split_kit_ref(spec).1 {
+            // A kit held at a ref is never replaced by a guess: when the ref
+            // cannot be read, what is installed stays.
+            let Some(r) = &remote else {
+                return Err(Failure::new([
+                    format!("Kit '{org}/{repo}' is set to '{at}' in .lex/repo.yml, and that could not be found."),
+                    format!("Check that https://github.com/{org}/{repo} has a tag or branch of that name, and that it can be reached."),
+                    String::from("Nothing was changed."),
+                ].join("\n")));
+            };
+            if before.as_deref() == Some(r.as_str()) {
+                println!("Kit '{org}/{repo}' is at {at} ({}), as set. Not fetched again.", short_sha(r));
+                already_current += 1;
+                continue;
+            }
+        }
 
         println!("Updating kit '{}/{}' from GitHub...", org, repo);
         if !fetch_kit_for_update(spec, remote.as_deref())? {

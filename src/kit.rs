@@ -503,16 +503,31 @@ pub fn record_kit_sha(kit_dir: &std::path::Path, sha: &str) {
 pub fn remote_kit_sha(kit_spec: &str) -> Option<String> {
     let (org, repo, _) = resolve_kit_spec(kit_spec);
     let url = format!("https://github.com/{}/{}", org, repo);
+    let at = match crate::split_kit_ref(kit_spec).1 {
+        // A whole commit id names itself; there is nothing to ask.
+        Some(at) if at.len() == 40 && at.bytes().all(|b| b.is_ascii_hexdigit()) => return Some(at.to_lowercase()),
+        Some(at) => at,
+        None => "main",
+    };
+    let (peeled, tag, head) = (format!("refs/tags/{at}^{{}}"), format!("refs/tags/{at}"), format!("refs/heads/{at}"));
     let out = Command::new("git")
-        .args(["ls-remote", &url, "refs/heads/main"])
+        .args(["ls-remote", &url, &peeled, &tag, &head])
         .output()
         .ok()?;
     if !out.status.success() {
         return None;
     }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let sha = text.split_whitespace().next()?.trim().to_string();
-    if sha.len() < 7 { None } else { Some(sha) }
+    pick_ref_sha(&String::from_utf8_lossy(&out.stdout), at)
+}
+
+/// From `git ls-remote` lines, the commit `at` names: the commit an
+/// annotated tag points at, else a plain tag, else a branch.
+fn pick_ref_sha(ls_remote: &str, at: &str) -> Option<String> {
+    let found: Vec<(&str, &str)> = ls_remote.lines().filter_map(|l| l.split_once('\t')).collect();
+    [format!("refs/tags/{at}^{{}}"), format!("refs/tags/{at}"), format!("refs/heads/{at}")]
+        .iter()
+        .find_map(|want| found.iter().find(|(_, name)| name.trim() == want).map(|(sha, _)| sha.trim().to_string()))
+        .filter(|sha| sha.len() >= 7)
 }
 
 /// Fetch a kit tarball from GitHub and extract it into `target_dir`.
@@ -541,7 +556,10 @@ pub fn fetch_kit_at(kit_spec: &str, target_dir: &std::path::Path, sha: Option<&s
     let (org, repo, _) = resolve_kit_spec(kit_spec);
     let url = match sha {
         Some(sha) => format!("https://github.com/{}/{}/archive/{}.tar.gz", org, repo, sha),
-        None => format!("https://github.com/{}/{}/archive/refs/heads/main.tar.gz", org, repo),
+        None => match crate::split_kit_ref(kit_spec).1 {
+            Some(at) => format!("https://github.com/{}/{}/archive/{}.tar.gz", org, repo, at),
+            None => format!("https://github.com/{}/{}/archive/refs/heads/main.tar.gz", org, repo),
+        },
     };
 
     // Extract the tarball directly into target_dir using --strip-components=1
@@ -1439,6 +1457,10 @@ pub fn fetch_and_validate_optional_kit(kit_spec: &str) -> crate::Outcome<KitFetc
         return Ok(KitFetchOutcome::FetchFailed);
     }
 
+    if let Some(sha) = remote_kit_sha(kit_spec) {
+        record_kit_sha(&kit_dir, &sha);
+    }
+
     let scope = read_kit_scope(&kit_dir);
     if scope != KitScope::Optional {
         return Ok(KitFetchOutcome::ScopeMismatch(scope));
@@ -1463,6 +1485,29 @@ pub fn remove_kit_install_dir(kit_spec: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kit_ref_names_a_tag_before_a_branch_and_an_annotated_tag_by_its_commit() {
+        let ls = "aaaaaaa1\trefs/heads/v1\nbbbbbbb2\trefs/tags/v1\nccccccc3\trefs/tags/v1^{}\nddddddd4\trefs/heads/main\n";
+        assert_eq!(super::pick_ref_sha(ls, "v1").as_deref(), Some("ccccccc3"));
+        assert_eq!(super::pick_ref_sha(ls, "main").as_deref(), Some("ddddddd4"));
+        assert_eq!(super::pick_ref_sha("bbbbbbb2\trefs/tags/v1\naaaaaaa1\trefs/heads/v1\n", "v1").as_deref(), Some("bbbbbbb2"));
+        // A name that only looks alike is not the ref.
+        assert_eq!(super::pick_ref_sha("eeeeeee5\trefs/tags/v10\n", "v1"), None);
+        assert_eq!(super::pick_ref_sha("", "v1"), None);
+    }
+
+    #[test]
+    fn a_kit_spec_with_a_ref_is_the_same_kit() {
+        assert_eq!(crate::split_kit_ref("soul"), ("soul", None));
+        assert_eq!(crate::split_kit_ref("acme/my-kit@v2.0.1"), ("acme/my-kit", Some("v2.0.1")));
+        assert_eq!(crate::split_kit_ref("soul@"), ("soul", None));
+        assert_eq!(resolve_kit_spec("soul@v1"), resolve_kit_spec("soul"));
+        assert_eq!(resolve_kit_spec("acme/git-lex-kit-garden@main").2, "garden");
+        // A whole commit id is its own answer, with no network.
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(remote_kit_sha(&format!("acme/none@{sha}")).as_deref(), Some(sha));
+    }
+
     use super::*;
     use std::io::Write;
 
