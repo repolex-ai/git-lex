@@ -96,6 +96,11 @@ pub fn git_layer_copy(root: &Path) -> PathBuf {
     ignore_dir(root).join("git-layer.nq")
 }
 
+/// `.lex/_ignore/now.nq` — the now view's text as the store last loaded it.
+pub fn now_copy(root: &Path) -> PathBuf {
+    ignore_dir(root).join("now.nq")
+}
+
 /// `.lex/_ignore/oxigraph.next/` — the copy of the store a gitlexd sync
 /// writes, swapped in when the sync succeeds (#46).
 pub fn store_next_dir(root: &Path) -> PathBuf {
