@@ -74,8 +74,8 @@ pub fn kept_link_birthdays(root: &Path, head: &str) -> Option<Vec<LinkBirthday>>
 }
 
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
-const GL: &str = "https://repolex.ai/ontology/git-lex/";
-const ONTOLOGY: &str = "https://repolex.ai/ontology/";
+const GL: &str = "https://subtexture.org/ontology/git-lex/";
+const ONTOLOGY: &str = "https://subtexture.org/ontology/";
 
 /// Every statement the history graph ever held that links one thing to
 /// another, with the lowest ordinal among the commits that asserted it.

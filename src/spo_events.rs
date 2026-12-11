@@ -977,8 +977,8 @@ pub fn lexhistory_graph_iri() -> &'static str {
 
 /// The statement-lifecycle predicates, declared in git-lex.ttl v0.5+:
 /// domain git-lex:SpoEvent, range git2:Commit.
-pub const ONEGRAPH_ASSERTED_IN: &str = "https://repolex.ai/ontology/git-lex/assertedIn";
-pub const ONEGRAPH_RETRACTED_IN: &str = "https://repolex.ai/ontology/git-lex/retractedIn";
+pub const ONEGRAPH_ASSERTED_IN: &str = "https://subtexture.org/ontology/git-lex/assertedIn";
+pub const ONEGRAPH_RETRACTED_IN: &str = "https://subtexture.org/ontology/git-lex/retractedIn";
 
 /// Build the one-graph N-Quads for a single resolved triple event.
 ///
@@ -1054,7 +1054,7 @@ pub fn onegraph_event(
         // 1) the event's class (git-lex:SpoEvent — machine-derived, validated
         //    by the emitter's integrity checks, not the save-time gate)
         format!(
-            "{} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://repolex.ai/ontology/git-lex/SpoEvent> {} .",
+            "{} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://subtexture.org/ontology/git-lex/SpoEvent> {} .",
             event, one_graph
         ),
         // 2) which statement this event chronicles: <event> rdf:reifies <<( s p o )>>
@@ -1747,7 +1747,7 @@ pub struct WalkOutcome {
 }
 
 /// The Thing → File edge the anchor facts carry (git-lex:fileId).
-const ONEGRAPH_FILE_ID: &str = "https://repolex.ai/ontology/git-lex/fileId";
+const ONEGRAPH_FILE_ID: &str = "https://subtexture.org/ontology/git-lex/fileId";
 
 /// Record a fileId event from the walk: `<Thing> fileId <File>` lines only.
 fn note_file_id(walk_file_ids: &mut HashMap<String, HashMap<String, char>>, line: &str, op: char) {
@@ -2101,7 +2101,7 @@ soul.Memory.category | hasValue | \n";
             let iri = crate::git::file_iri(&crate::nquad::uri_encode_path(path));
             assert_eq!(file_iri_document(&iri).as_deref(), Some(path), "{iri}");
         }
-        assert_eq!(file_iri_document("https://repolex.ai/soul/Note/x"), None);
+        assert_eq!(file_iri_document("https://subtexture.org/soul/Note/x"), None);
     }
 
     /// Only `<Thing> fileId <File>` lines feed the guard's anchor map.
@@ -2110,17 +2110,17 @@ soul.Memory.category | hasValue | \n";
         let mut m: HashMap<String, HashMap<String, char>> = HashMap::new();
         note_file_id(
             &mut m,
-            "<https://repolex.ai/soul/Note/x> <https://repolex.ai/ontology/git-lex/fileId> <https://repolex.ai/git-lex/File/Soul/Note/x.md> <g> .",
+            "<https://subtexture.org/soul/Note/x> <https://subtexture.org/ontology/git-lex/fileId> <https://subtexture.org/git-lex/File/Soul/Note/x.md> <g> .",
             '+',
         );
         note_file_id(
             &mut m,
-            "<https://repolex.ai/soul/Note/x> <https://repolex.ai/ontology/git-lex/title> \"t\" <g> .",
+            "<https://subtexture.org/soul/Note/x> <https://subtexture.org/ontology/git-lex/title> \"t\" <g> .",
             '-',
         );
         assert_eq!(m.len(), 1);
         assert_eq!(
-            m["<https://repolex.ai/soul/Note/x>"]["<https://repolex.ai/git-lex/File/Soul/Note/x.md>"],
+            m["<https://subtexture.org/soul/Note/x>"]["<https://subtexture.org/git-lex/File/Soul/Note/x.md>"],
             '+'
         );
     }
@@ -2326,7 +2326,7 @@ mod batched_walk_tests {
 
     fn ctx() -> crate::nquad::ResolverContext {
         let mut kit_namespaces = HashMap::new();
-        kit_namespaces.insert("soul".to_string(), "https://repolex.ai/ontology/soul/".to_string());
+        kit_namespaces.insert("soul".to_string(), "https://subtexture.org/ontology/soul/".to_string());
         crate::nquad::ResolverContext {
             files: Vec::new(),
             path_index: HashSet::new(),

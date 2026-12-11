@@ -25,11 +25,11 @@ person who reads the graph after you. So:
 - **Classes**: `UpperCamelCase`, singular — `Being`, `FamiliarLookNote`.
 - **Properties**: `lowerCamelCase` — `beingDescription`, `inPlaceId`.
 - **Namespace**: your app's short name, one word, and the prefix matches the
-  IRI's last segment — `@prefix copia: <https://repolex.ai/ontology/copia/>`.
+  IRI's last segment — `@prefix copia: <https://subtexture.org/ontology/copia/>`.
   Hyphens are legal (`git-lex:` is valid Turtle).
 - **Instance IRIs** are class-in-path, no base word:
-  `https://repolex.ai/<app>/<Class>/<instanceId>` — e.g.
-  `https://repolex.ai/copia/Being/alice`. The a-box is the t-box minus
+  `https://subtexture.org/<app>/<Class>/<instanceId>` — e.g.
+  `https://subtexture.org/copia/Being/alice`. The a-box is the t-box minus
   `ontology/`.
 
 ### Banned Words
@@ -425,7 +425,7 @@ unresolvable references before they are committed.
 > graph what Files it believes in, then check the filesystem.
 >
 > ```
-> git lex sparql 'SELECT ?s WHERE { ?s a <https://repolex.ai/ontology/git-lex/File> }' \
+> git lex sparql 'SELECT ?s WHERE { ?s a <https://subtexture.org/ontology/git-lex/File> }' \
 >   | grep -o 'git-lex/File/[^ |]*' | sed 's|git-lex/File/||' | sort -u \
 >   | while read -r f; do [ -e "$f" ] || echo "GHOST: $f"; done
 > ```
@@ -489,7 +489,7 @@ or stale predicate IRI is indistinguishable from a clean bill of health — and 
 the reassuring answer, so nobody looks twice:
 
 ```
-git lex sparql "SELECT (COUNT(*) AS ?n) WHERE { ?s <https://repolex.ai/ontology/git-lex/relatedToId> ?o }"
+git lex sparql "SELECT (COUNT(*) AS ?n) WHERE { ?s <https://subtexture.org/ontology/git-lex/relatedToId> ?o }"
 ```
 
 If *that* is also zero, you have not audited your references; you have missed the

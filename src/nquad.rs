@@ -364,7 +364,7 @@ impl ResolverContext {
 /// any class in any kit, so the authored value must carry its own namespace
 /// and class — the identifier form `<namespace/Class/id>`, resolved by
 /// `resolve::resolve_thing_reference`, everything else rejected at save.
-pub const THING_CLASS_IRI: &str = "https://repolex.ai/ontology/git-lex/Thing";
+pub const THING_CLASS_IRI: &str = "https://subtexture.org/ontology/git-lex/Thing";
 
 /// Replace a document's authored `kit.Class.sparql` lines with the one
 /// derived from its body, when its class declares a `sparql` property (it is
@@ -404,7 +404,7 @@ pub(crate) fn derive_query_sparql(
 
 /// The Subtexture base ontology's root class. `git-lex:Thing` is declared a
 /// subclass of it; a kit may name either as a range (per goodlux).
-pub const SUBTEXTURE_THING_CLASS_IRI: &str = "https://repolex.ai/ontology/subtexture/Thing";
+pub const SUBTEXTURE_THING_CLASS_IRI: &str = "https://subtexture.org/ontology/subtexture/Thing";
 
 /// Is this range "any Thing, any class"? True for `git-lex:Thing` and for
 /// `subtexture:Thing`. Such a range fixes no class, so the value must be the
@@ -414,8 +414,8 @@ pub fn is_thing_root(range_iri: &str) -> bool {
 }
 
 /// A Thing IRI derived from a range CLASS IRI + a bare target id:
-/// `https://repolex.ai/ontology/copia/Being` + `alice`
-/// → `https://repolex.ai/copia/Being/alice` (universal instance law; the
+/// `https://subtexture.org/ontology/copia/Being` + `alice`
+/// → `https://subtexture.org/copia/Being/alice` (universal instance law; the
 /// class's own namespace decides the application, so cross-kit ranges
 /// resolve into the right id-space). Returns the bracketed IRI.
 pub fn thing_iri_from_range(range_class_iri: &str, id: &str) -> Option<String> {
@@ -453,12 +453,12 @@ pub struct FileSubjects {
 }
 
 /// A kit's a-box (application) base from its ontology namespace:
-/// `https://repolex.ai/ontology/soul/` → `https://repolex.ai/soul/` — the
+/// `https://subtexture.org/ontology/soul/` → `https://subtexture.org/soul/` — the
 /// universal instance law (`<application>/<Class>/<id>`, per goodlux),
 /// derived from the installed TTL's own declaration, never hardcoded.
 ///
 /// A kit under the platform's own ontology address lands under THIS STORE's
-/// root (`https://repolex.ai/{squad}/{store}/soul/`), the same root an
+/// root (`https://subtexture.org/{squad}/{store}/soul/`), the same root an
 /// authored `<soul/Note/x>` is read against. Otherwise a bare id with a
 /// class range (`copia.Item.equippedByBeingId: alice`) would be looked up at
 /// the platform root while every Thing sits under the store's, and save
@@ -729,7 +729,7 @@ pub fn emit_file_anchor_nquads(
     out: &mut String,
 ) {
     out.push_str(&format!(
-        "{} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://repolex.ai/ontology/git-lex/File> {} .\n",
+        "{} <http://www.w3.org/1999/02/22-rdf-syntax-ns#type> <https://subtexture.org/ontology/git-lex/File> {} .\n",
         subjects.file_uri, graph
     ));
     let (Some(thing_uri), Some((kit, class))) = (&subjects.thing_uri, &subjects.thing_key) else {
@@ -746,7 +746,7 @@ pub fn emit_file_anchor_nquads(
         ));
     }
     out.push_str(&format!(
-        "{} <https://repolex.ai/ontology/git-lex/fileId> {} {} .\n",
+        "{} <https://subtexture.org/ontology/git-lex/fileId> {} {} .\n",
         thing_uri, subjects.file_uri, graph
     ));
 }
@@ -1111,7 +1111,7 @@ pub fn generate_frontmatter_nquads_with(
             );
 
             nq.push_str(&format!(
-                "{} <https://repolex.ai/ontology/git-lex/git/path> \"{}\" {} .\n",
+                "{} <https://subtexture.org/ontology/git-lex/git/path> \"{}\" {} .\n",
                 subjects.file_uri, nq_escape(&relpath_str), graph
             ));
             // Omit the triple when the hash is unknown: for an untracked
@@ -1121,7 +1121,7 @@ pub fn generate_frontmatter_nquads_with(
             // statement; the post-save sync fills it in.
             if !blob_hash.is_empty() {
                 nq.push_str(&format!(
-                    "{} <https://repolex.ai/ontology/git-lex/git/blobHash> \"{}\" {} .\n",
+                    "{} <https://subtexture.org/ontology/git-lex/git/blobHash> \"{}\" {} .\n",
                     subjects.file_uri, blob_hash, graph
                 ));
             }
@@ -1471,7 +1471,7 @@ pub fn emit_spo_line_nquads(
             // mapping here, at the reader, covers those as well.
             let local = subject.strip_prefix("md.").unwrap_or(subject);
             out.push_str(&format!(
-                "{} <https://repolex.ai/ontology/git-lex/md/{}> \"{}\" {} .\n",
+                "{} <https://subtexture.org/ontology/git-lex/md/{}> \"{}\" {} .\n",
                 subjects.file_uri, local, nq_escape(object), graph
             ));
             0
@@ -1523,7 +1523,7 @@ fn emit_links_to(
             // ends in the File-plane family. A dangling target still
             // derives its IRI — the dangle is true data about the text.
             out.push_str(&format!(
-                "{} <https://repolex.ai/ontology/git-lex/md/linksTo> <{}> {} .\n",
+                "{} <https://subtexture.org/ontology/git-lex/md/linksTo> <{}> {} .\n",
                 subjects.file_uri, crate::git::file_iri(&uri_encode_path(&p)), graph
             ));
         }
@@ -2015,7 +2015,7 @@ fn warn_unknown_key(
 /// A legacy or non-kit frontmatter line on the open `fm:` namespace.
 fn emit_fm_line(subject: &str, object: &str, subjects: &FileSubjects, graph: &str, out: &mut String) {
     // Legacy or non-kit frontmatter (title, tags, etc.) — use fm: namespace
-    let fm_predicate = format!("<https://repolex.ai/ontology/git-lex/fm/{}>", uri_encode_path(subject));
+    let fm_predicate = format!("<https://subtexture.org/ontology/git-lex/fm/{}>", uri_encode_path(subject));
 
     if subject.ends_with("-link") || subject.ends_with("-links") {
         let values: Vec<&str> = if subject.ends_with("-links") {
@@ -2071,7 +2071,7 @@ pub fn build_path_index(
 /// Load every installed kit ontology TTL (`.lex/ontology/**/*.ttl`, EXCLUDING
 /// `-shapes.ttl` SHACL files — per goodlux, shapes are validation, not
 /// vocabulary) into the self-describing ontology graph
-/// `<https://repolex.ai/git-lex/NamedGraph/repo-ontology>` of `store`.
+/// `<https://subtexture.org/git-lex/NamedGraph/repo-ontology>` of `store`.
 ///
 /// Runs on EVERY sync (per goodlux): kit-update, kit-add,
 /// kit-remove and init only write the TTL files, and the next sync — run by
@@ -2122,8 +2122,8 @@ mod tests {
     #[test]
     fn bare_kit_reference_detection_matches_probe_table() {
         let mut kits: HashMap<String, String> = HashMap::new();
-        kits.insert("soul".into(), "https://repolex.ai/ontology/soul/".into());
-        kits.insert("copia".into(), "https://repolex.ai/ontology/copia/".into());
+        kits.insert("soul".into(), "https://subtexture.org/ontology/soul/".into());
+        kits.insert("copia".into(), "https://subtexture.org/ontology/copia/".into());
         let mut paths: HashSet<String> = HashSet::new();
         paths.insert("Soul/Note/probe-delta.md".to_string());
 
@@ -2160,7 +2160,7 @@ mod tests {
             None
         );
         assert_eq!(
-            bare_kit_reference_suggestion("https://repolex.ai/soul/Note/x", &kits, &paths),
+            bare_kit_reference_suggestion("https://subtexture.org/soul/Note/x", &kits, &paths),
             None
         );
         assert_eq!(bare_kit_reference_suggestion("probe", &kits, &paths), None);
@@ -2175,7 +2175,7 @@ mod tests {
     fn emitter_follows_declared_kit_namespace() {
         let mut namespaces: HashMap<String, String> = HashMap::new();
         // soul declares a namespace with no `kit/` tier in it.
-        namespaces.insert("soul".into(), "https://repolex.ai/ontology/soul/".into());
+        namespaces.insert("soul".into(), "https://subtexture.org/ontology/soul/".into());
         let ctx = ResolverContext {
             files: Vec::new(),
             path_index: HashSet::new(),
@@ -2192,20 +2192,20 @@ mod tests {
         let mut types = HashSet::new();
         let mut out = String::new();
         let subjects = FileSubjects {
-            file_uri: "<https://repolex.ai/git-lex/File/Journal/day-1.md>".into(),
+            file_uri: "<https://subtexture.org/git-lex/File/Journal/day-1.md>".into(),
             thing_uri: None,
             thing_key: None,
         };
         emit_spo_line_nquads(
             "soul.Journal.soulDay | hasValue | 55",
             &subjects,
-            "<https://repolex.ai/git-lex/NamedGraph/now>",
+            "<https://subtexture.org/git-lex/NamedGraph/now>",
             "Journal/day-1.md",
             &ctx, true,
             &mut types, &mut out,
         );
         assert!(
-            out.contains("<https://repolex.ai/ontology/soul/soulDay>"),
+            out.contains("<https://subtexture.org/ontology/soul/soulDay>"),
             "predicate must follow the declared namespace, got: {out}"
         );
         assert!(!out.contains("/ontology/kit/soul/"), "retired pattern leaked: {out}");
@@ -2213,20 +2213,20 @@ mod tests {
         // No declaration for this kit → conventional fallback.
         let mut out2 = String::new();
         let subjects2 = FileSubjects {
-            file_uri: "<https://repolex.ai/git-lex/File/friend/selkie.md>".into(),
+            file_uri: "<https://subtexture.org/git-lex/File/friend/selkie.md>".into(),
             thing_uri: None,
             thing_key: None,
         };
         emit_spo_line_nquads(
             "copia.Being.beingName | hasValue | selkie",
             &subjects2,
-            "<https://repolex.ai/git-lex/NamedGraph/now>",
+            "<https://subtexture.org/git-lex/NamedGraph/now>",
             "friend/selkie.md",
             &ctx, true,
             &mut types, &mut out2,
         );
         assert!(
-            out2.contains("<https://repolex.ai/ontology/copia/beingName>"),
+            out2.contains("<https://subtexture.org/ontology/copia/beingName>"),
             "undeclared kit must use the conventional (app-tier) fallback, got: {out2}"
         );
     }
@@ -2267,10 +2267,10 @@ mod tests {
     /// (per goodlux: git-lex:Thing is a subclass of subtexture:Thing).
     #[test]
     fn both_root_classes_are_the_thing_range() {
-        assert!(is_thing_root("https://repolex.ai/ontology/git-lex/Thing"));
-        assert!(is_thing_root("https://repolex.ai/ontology/subtexture/Thing"));
-        assert!(!is_thing_root("https://repolex.ai/ontology/subtexture/Set"));
-        assert!(!is_thing_root("https://repolex.ai/ontology/soul/Note"));
+        assert!(is_thing_root("https://subtexture.org/ontology/git-lex/Thing"));
+        assert!(is_thing_root("https://subtexture.org/ontology/subtexture/Thing"));
+        assert!(!is_thing_root("https://subtexture.org/ontology/subtexture/Set"));
+        assert!(!is_thing_root("https://subtexture.org/ontology/soul/Note"));
     }
 
     #[test]
@@ -2281,20 +2281,20 @@ mod tests {
         let mut prop_iris = HashMap::new();
         prop_iris.insert(
             "soul/Note/relatedToId".to_string(),
-            "https://repolex.ai/ontology/git-lex/relatedToId".to_string(),
+            "https://subtexture.org/ontology/git-lex/relatedToId".to_string(),
         );
         prop_iris.insert(
             "copia/Look/lookBeingId".to_string(),
-            "https://repolex.ai/ontology/copia/lookBeingId".to_string(),
+            "https://subtexture.org/ontology/copia/lookBeingId".to_string(),
         );
         let mut ref_ranges = HashMap::new();
         ref_ranges.insert(
-            "https://repolex.ai/ontology/git-lex/relatedToId".to_string(),
+            "https://subtexture.org/ontology/git-lex/relatedToId".to_string(),
             THING_CLASS_IRI.to_string(),
         );
         ref_ranges.insert(
-            "https://repolex.ai/ontology/copia/lookBeingId".to_string(),
-            "https://repolex.ai/ontology/copia/Being".to_string(),
+            "https://subtexture.org/ontology/copia/lookBeingId".to_string(),
+            "https://subtexture.org/ontology/copia/Being".to_string(),
         );
         let ctx = ResolverContext {
             files: Vec::new(),
@@ -2309,7 +2309,7 @@ mod tests {
             domain_open_props: HashMap::new(),
         };
         let subjects = FileSubjects {
-            file_uri: "<https://repolex.ai/git-lex/File/Soul/Note/a.md>".into(),
+            file_uri: "<https://subtexture.org/git-lex/File/Soul/Note/a.md>".into(),
             thing_uri: None,
             thing_key: None,
         };
@@ -2321,7 +2321,7 @@ mod tests {
         let errs = emit_spo_line_nquads(
             "soul.Note.relatedToId | hasValue | <copia/Place/ocean-park-room>",
             &subjects,
-            "<https://repolex.ai/git-lex/NamedGraph/now>",
+            "<https://subtexture.org/git-lex/NamedGraph/now>",
             "Soul/Note/a.md",
             &ctx, false,
             &mut types, &mut out,
@@ -2329,8 +2329,8 @@ mod tests {
         assert_eq!(errs, 0);
         assert!(
             out.contains(
-                "<https://repolex.ai/ontology/git-lex/relatedToId> \
-                 <https://repolex.ai/copia/Place/ocean-park-room>"
+                "<https://subtexture.org/ontology/git-lex/relatedToId> \
+                 <https://subtexture.org/copia/Place/ocean-park-room>"
             ),
             "bracketed identifier must resolve under the Thing range: {out}"
         );
@@ -2346,7 +2346,7 @@ mod tests {
             let errs = emit_spo_line_nquads(
                 &format!("soul.Note.relatedToId | hasValue | {bad}"),
                 &subjects,
-                "<https://repolex.ai/git-lex/NamedGraph/now>",
+                "<https://subtexture.org/git-lex/NamedGraph/now>",
                 "Soul/Note/a.md",
                 &ctx, false,
                 &mut types, &mut out_bad,
@@ -2364,14 +2364,14 @@ mod tests {
         let errs = emit_spo_line_nquads(
             "copia.Look.lookBeingId | hasValue | lux",
             &subjects,
-            "<https://repolex.ai/git-lex/NamedGraph/now>",
+            "<https://subtexture.org/git-lex/NamedGraph/now>",
             "looks/l1.md",
             &ctx, false,
             &mut types, &mut out_fk,
         );
         assert_eq!(errs, 0);
         assert!(
-            out_fk.contains("<https://repolex.ai/copia/Being/lux>"),
+            out_fk.contains("<https://subtexture.org/copia/Being/lux>"),
             "concrete range must keep Law-6 id resolution: {out_fk}"
         );
     }
@@ -2388,12 +2388,12 @@ mod tests {
         open.insert("soul/relatedTo".into(), crate::ontology::DomainOpenProp {
             is_object: true,
             datatype: None,
-            iri: "https://repolex.ai/ontology/soul/relatedTo".into(),
+            iri: "https://subtexture.org/ontology/soul/relatedTo".into(),
         });
         open.insert("soul/openDate".into(), crate::ontology::DomainOpenProp {
             is_object: false,
             datatype: Some("http://www.w3.org/2001/XMLSchema#date".into()),
-            iri: "https://repolex.ai/ontology/soul/openDate".into(),
+            iri: "https://subtexture.org/ontology/soul/openDate".into(),
         });
         let ctx = ResolverContext {
             files: Vec::new(),
@@ -2408,7 +2408,7 @@ mod tests {
             domain_open_props: open,
         };
         let subjects = FileSubjects {
-            file_uri: "<https://repolex.ai/git-lex/File/Soul/Note/a.md>".into(),
+            file_uri: "<https://subtexture.org/git-lex/File/Soul/Note/a.md>".into(),
             thing_uri: None,
             thing_key: None,
         };
@@ -2420,15 +2420,15 @@ mod tests {
         emit_spo_line_nquads(
             "soul.Note.relatedTo | hasValue | <copia/Texture/deep-water>",
             &subjects,
-            "<https://repolex.ai/git-lex/NamedGraph/now>",
+            "<https://subtexture.org/git-lex/NamedGraph/now>",
             "Soul/Note/a.md",
             &ctx, false,
             &mut types, &mut out,
         );
         assert!(
             out.contains(
-                "<https://repolex.ai/ontology/soul/relatedTo> \
-                 <https://repolex.ai/copia/Texture/deep-water>"
+                "<https://subtexture.org/ontology/soul/relatedTo> \
+                 <https://subtexture.org/copia/Texture/deep-water>"
             ),
             "domain-open reference must resolve as an IRI on its declared predicate: {out}"
         );
@@ -2438,7 +2438,7 @@ mod tests {
         emit_spo_line_nquads(
             "soul.Note.openDate | hasValue | 2026-08-12",
             &subjects,
-            "<https://repolex.ai/git-lex/NamedGraph/now>",
+            "<https://subtexture.org/git-lex/NamedGraph/now>",
             "Soul/Note/a.md",
             &ctx, false,
             &mut types, &mut out2,
@@ -2454,17 +2454,17 @@ mod tests {
     #[test]
     fn thing_iri_from_range_derives_target_id_space() {
         assert_eq!(
-            thing_iri_from_range("https://repolex.ai/ontology/copia/Being", "lux").as_deref(),
-            Some("<https://repolex.ai/copia/Being/lux>")
+            thing_iri_from_range("https://subtexture.org/ontology/copia/Being", "lux").as_deref(),
+            Some("<https://subtexture.org/copia/Being/lux>")
         );
         assert_eq!(
-            thing_iri_from_range("https://repolex.ai/ontology/copia/Moment", "abc123").as_deref(),
-            Some("<https://repolex.ai/copia/Moment/abc123>")
+            thing_iri_from_range("https://subtexture.org/ontology/copia/Moment", "abc123").as_deref(),
+            Some("<https://subtexture.org/copia/Moment/abc123>")
         );
         // ids get IRI-encoded; malformed range yields None, never a panic.
         assert_eq!(
-            thing_iri_from_range("https://repolex.ai/ontology/soul/Being", "a b").as_deref(),
-            Some("<https://repolex.ai/soul/Being/a%20b>")
+            thing_iri_from_range("https://subtexture.org/ontology/soul/Being", "a b").as_deref(),
+            Some("<https://subtexture.org/soul/Being/a%20b>")
         );
         assert!(thing_iri_from_range("no-slashes", "x").is_none());
     }
@@ -2474,10 +2474,10 @@ mod tests {
     /// (`<application>/<Class>/<id>`), never a second hardcoded pattern.
     #[test]
     fn a_bare_id_lands_under_the_stores_own_root() {
-        let root = "https://repolex.ai/7r1pl3f0rc3/s3lk13/";
-        assert_eq!(app_base_under("https://repolex.ai/ontology/copia/", root), "https://repolex.ai/7r1pl3f0rc3/s3lk13/copia/");
-        assert_eq!(app_base_under("https://repolex.ai/ontology/git-lex/git2/", root), "https://repolex.ai/7r1pl3f0rc3/s3lk13/git-lex/git2/");
-        assert_eq!(app_base_under("https://repolex.ai/ontology/copia/", "https://repolex.ai/"), "https://repolex.ai/copia/");
+        let root = "https://subtexture.org/7r1pl3f0rc3/s3lk13/";
+        assert_eq!(app_base_under("https://subtexture.org/ontology/copia/", root), "https://subtexture.org/7r1pl3f0rc3/s3lk13/copia/");
+        assert_eq!(app_base_under("https://subtexture.org/ontology/git-lex/git2/", root), "https://subtexture.org/7r1pl3f0rc3/s3lk13/git-lex/git2/");
+        assert_eq!(app_base_under("https://subtexture.org/ontology/copia/", "https://subtexture.org/"), "https://subtexture.org/copia/");
         // A kit whose ontology lives elsewhere keeps its own address.
         assert_eq!(app_base_under("https://example.org/ontology/x/", root), "https://example.org/x/");
         assert_eq!(app_base_under("https://example.org/vocab/", root), "https://example.org/vocab/");
@@ -2486,12 +2486,12 @@ mod tests {
     #[test]
     fn app_base_drops_the_ontology_tier() {
         assert_eq!(
-            app_base_from_kit_ns("https://repolex.ai/ontology/soul/"),
-            "https://repolex.ai/soul/"
+            app_base_from_kit_ns("https://subtexture.org/ontology/soul/"),
+            "https://subtexture.org/soul/"
         );
         assert_eq!(
-            app_base_from_kit_ns("https://repolex.ai/ontology/git-lex/"),
-            "https://repolex.ai/git-lex/"
+            app_base_from_kit_ns("https://subtexture.org/ontology/git-lex/"),
+            "https://subtexture.org/git-lex/"
         );
         // A namespace without the tier passes through untouched.
         assert_eq!(
@@ -2515,7 +2515,7 @@ mod tests {
         let s = derive_file_subjects(
             &lines, "README.md", &declared, &obj_props, &namespaces, false,
         );
-        assert_eq!(s.file_uri, "<https://repolex.ai/git-lex/File/README.md>");
+        assert_eq!(s.file_uri, "<https://subtexture.org/git-lex/File/README.md>");
         assert!(s.thing_uri.is_none());
         assert!(s.thing_key.is_none());
     }
@@ -2534,7 +2534,7 @@ mod tests {
         // Identifier with its own slashes: address is what it is.
         let (_, _, ident, _) = parse_universal_id("<copia/Place/rooms/attic>").unwrap();
         assert_eq!(ident, "rooms/attic");
-        for bad in ["20260821-abc123", "<soul/Note>", "<https://repolex.ai/soul/Note/x>", "<>", "<//x>"] {
+        for bad in ["20260821-abc123", "<soul/Note>", "<https://subtexture.org/soul/Note/x>", "<>", "<//x>"] {
             assert!(parse_universal_id(bad).is_err(), "`{bad}` must reject");
         }
     }
@@ -2560,7 +2560,7 @@ mod tests {
         let s = derive_file_subjects(&lines, "Soul/Note/x.md", &declared, &obj_props, &namespaces, false);
         assert_eq!(
             s.thing_uri.as_deref(),
-            Some("<https://repolex.ai/soul/Note/20260821-new-stem>")
+            Some("<https://subtexture.org/soul/Note/20260821-new-stem>")
         );
         assert_eq!(s.thing_key, Some(("soul".to_string(), "Note".to_string())));
 
@@ -2569,7 +2569,7 @@ mod tests {
             "soul.Note.id | hasValue | <soul/Note/solo>".to_string(),
         ];
         let s = derive_file_subjects(&lines, "Soul/Note/y.md", &declared, &obj_props, &namespaces, false);
-        assert_eq!(s.thing_uri.as_deref(), Some("<https://repolex.ai/soul/Note/solo>"));
+        assert_eq!(s.thing_uri.as_deref(), Some("<https://subtexture.org/soul/Note/solo>"));
 
         // Malformed universal id: falls back to the per-class anchor.
         let lines = vec![
@@ -2588,7 +2588,7 @@ mod tests {
         let s = derive_file_subjects(&lines, "Soul/Note/w.md", &declared, &obj_props, &namespaces, false);
         assert_eq!(
             s.thing_uri.as_deref(),
-            Some("<https://repolex.ai/copia/Place/parked-elsewhere>")
+            Some("<https://subtexture.org/copia/Place/parked-elsewhere>")
         );
         assert_eq!(s.thing_key, Some(("copia".to_string(), "Place".to_string())));
     }
@@ -2652,7 +2652,7 @@ mod tests {
     #[test]
     fn uri_encode_path_output_is_valid_iri() {
         for name in ["100%.md", "he\"llo.md", "back\\slash.md", "sp ace.md", "a{b}|c^d`e[f].md"] {
-            let iri = format!("https://repolex.ai/soul/{}", uri_encode_path(name));
+            let iri = format!("https://subtexture.org/soul/{}", uri_encode_path(name));
             oxigraph::model::NamedNode::new(&iri)
                 .unwrap_or_else(|e| panic!("{} → {} not a valid IRI: {}", name, iri, e));
         }

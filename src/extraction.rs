@@ -272,7 +272,7 @@ pub fn renamed_date_key<'a>(short: &str, class: &str, prop_name: &'a str, filepa
 /// The predicate is the property's DECLARED IRI, not the key's kit prefix
 /// glued onto the property name. Gluing would turn `soul.Note.id` into
 /// `soul:id`, but `id` is declared on git-lex, not on soul, so the shape's
-/// `sh:path <https://repolex.ai/ontology/git-lex/id>` would find ZERO values
+/// `sh:path <https://subtexture.org/ontology/git-lex/id>` would find ZERO values
 /// and report `MinCount(1) not satisfied` on documents carrying a correct,
 /// bracketed, graph-resolved id, with no key an author could write that
 /// would pass.

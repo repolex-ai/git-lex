@@ -353,7 +353,7 @@ pub fn synced_marker(store: &Store) -> Option<String> {
     let q = format!(
         "SELECT ?sha WHERE {{ GRAPH ?g {{ \
            ?c <{SYNC_MARKER_PREDICATE}> ?o ; \
-              <https://repolex.ai/ontology/git-lex/git2/id> ?sha }} \
+              <https://subtexture.org/ontology/git-lex/git2/id> ?sha }} \
          }} ORDER BY DESC(?o) LIMIT 1"
     );
     let results = oxigraph::sparql::SparqlEvaluator::new()
@@ -377,7 +377,7 @@ pub fn synced_marker(store: &Store) -> Option<String> {
 /// unnamed graph, beside the graph descriptions, written last. Every reader
 /// that asks how far the store is synced reads it ([`synced_marker`]), so
 /// the answer does not depend on which other graphs the store keeps.
-pub const SYNCED_TO_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/syncedTo";
+pub const SYNCED_TO_PREDICATE: &str = "https://subtexture.org/ontology/git-lex/syncedTo";
 
 fn synced_to_statement(store: &Store) -> Option<String> {
     default_graph_statement(store, SYNCED_TO_PREDICATE)
@@ -492,8 +492,8 @@ fn now_graph_iri() -> &'static str {
     IRI.get_or_init(|| crate::git::graph_uri("now"))
 }
 
-const CREATED_DATE: &str = "https://repolex.ai/ontology/git-lex/createdDate";
-const UPDATED_DATE: &str = "https://repolex.ai/ontology/git-lex/updatedDate";
+const CREATED_DATE: &str = "https://subtexture.org/ontology/git-lex/createdDate";
+const UPDATED_DATE: &str = "https://subtexture.org/ontology/git-lex/updatedDate";
 const DOCUMENT_DATE_PREDICATES: [&str; 2] = [CREATED_DATE, UPDATED_DATE];
 
 /// What the commits say about one markdown file: when it was added, if
@@ -625,7 +625,7 @@ fn write_document_dates(store: &Store, root: &std::path::Path, from: Option<&str
 
     let now = NamedNode::new_unchecked(now_graph_iri());
     let now_ref = GraphNameRef::from(now.as_ref());
-    let file_id = NamedNodeRef::new_unchecked("https://repolex.ai/ontology/git-lex/fileId");
+    let file_id = NamedNodeRef::new_unchecked("https://subtexture.org/ontology/git-lex/fileId");
     let created_p = NamedNode::new_unchecked(CREATED_DATE);
     let updated_p = NamedNode::new_unchecked(UPDATED_DATE);
     let date_time = NamedNodeRef::new_unchecked("http://www.w3.org/2001/XMLSchema#dateTime");
@@ -690,7 +690,7 @@ fn write_document_dates(store: &Store, root: &std::path::Path, from: Option<&str
 /// resume point, and the spine's newest-synced-commit. So a rebuild that
 /// writes in batches must write the ordinals LAST, in one transaction: a
 /// store without them is a store no reader mistakes for a finished one.
-const SYNC_MARKER_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/git2/ordinalDerived";
+const SYNC_MARKER_PREDICATE: &str = "https://subtexture.org/ontology/git-lex/git2/ordinalDerived";
 
 /// Regenerate the git2 layer (commits, signatures, refs, files) at
 /// `head_sha` and load it, writing only the quads that differ from what the
@@ -848,7 +848,7 @@ struct NowLoad {
 
 /// The statement, in the unnamed graph, that ties the copy of the now
 /// view's text to the one store it describes.
-const NOW_COPY_PREDICATE: &str = "https://repolex.ai/ontology/git-lex/nowViewCopy";
+const NOW_COPY_PREDICATE: &str = "https://subtexture.org/ontology/git-lex/nowViewCopy";
 
 /// Make the now view exactly what the working-tree walk produced, writing
 /// only what differs from last time.
@@ -924,7 +924,7 @@ fn load_now_from_walk(store: &Store, root: &std::path::Path, walked: &str, head_
 /// The subject of an N-Quads line that says which file a document is in.
 fn document_of(line: &str) -> Option<&str> {
     let (subject, rest) = line.strip_prefix('<')?.split_once("> ")?;
-    rest.starts_with("<https://repolex.ai/ontology/git-lex/fileId> ").then_some(subject)
+    rest.starts_with("<https://subtexture.org/ontology/git-lex/fileId> ").then_some(subject)
 }
 
 /// True when any of `documents` has no created date in the now view.
@@ -1146,7 +1146,7 @@ fn drop_foreign_graphs(store: &Store) {
 /// is gone leaves no description behind.
 fn describe_graphs(store: &Store) -> Result<(), String> {
     use oxigraph::model::{GraphNameRef, NamedOrBlankNode};
-    const GL: &str = "https://repolex.ai/ontology/git-lex/";
+    const GL: &str = "https://subtexture.org/ontology/git-lex/";
     const A: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
     let (owner, visibility) = match crate::find_git_root() {
         Some(root) => {
@@ -1389,10 +1389,10 @@ mod dev_horizon_tests {
 mod batched_rebuild_tests {
     use super::*;
 
-    const CG: &str = "https://repolex.ai/git-lex/NamedGraph/commits";
-    const FT: &str = "https://repolex.ai/git-lex/NamedGraph/filetree/abc";
-    const G2: &str = "https://repolex.ai/ontology/git-lex/git2/";
-    const GL: &str = "https://repolex.ai/ontology/git-lex/";
+    const CG: &str = "https://subtexture.org/git-lex/NamedGraph/commits";
+    const FT: &str = "https://subtexture.org/git-lex/NamedGraph/filetree/abc";
+    const G2: &str = "https://subtexture.org/ontology/git-lex/git2/";
+    const GL: &str = "https://subtexture.org/ontology/git-lex/";
     const RDF: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#";
     const XSD_INT: &str = "http://www.w3.org/2001/XMLSchema#integer";
 
@@ -1402,17 +1402,17 @@ mod batched_rebuild_tests {
     fn git2_layer() -> String {
         let mut nq = String::new();
         for (n, sha) in ["aaa", "bbb", "ccc"].iter().enumerate() {
-            let c = format!("<https://repolex.ai/git-lex/git2/Commit/{sha}>");
+            let c = format!("<https://subtexture.org/git-lex/git2/Commit/{sha}>");
             nq.push_str(&format!("{c} <{RDF}type> <{G2}Commit> <{CG}> .\n"));
             nq.push_str(&format!("{c} <{G2}id> \"{sha}\" <{CG}> .\n"));
             nq.push_str(&format!("{c} <{G2}ordinalDerived> \"{}\"^^<{XSD_INT}> <{CG}> .\n", n + 1));
             nq.push_str(&format!("{c} <{G2}summary> \"a | b <{G2}ordinalDerived> c\" <{CG}> .\n"));
         }
         for path in ["x.md", "y.md"] {
-            let e = format!("<https://repolex.ai/git-lex/git2/IndexEntry/{path}>");
+            let e = format!("<https://subtexture.org/git-lex/git2/IndexEntry/{path}>");
             nq.push_str(&format!("{e} <{RDF}type> <{G2}IndexEntry> <{FT}> .\n"));
             nq.push_str(&format!("{e} <{G2}path> \"{path}\" <{FT}> .\n"));
-            nq.push_str(&format!("<https://repolex.ai/git-lex/git2/Commit/ccc> <{G2}file> {e} <{CG}> .\n"));
+            nq.push_str(&format!("<https://subtexture.org/git-lex/git2/Commit/ccc> <{G2}file> {e} <{CG}> .\n"));
         }
         nq
     }
@@ -1453,7 +1453,7 @@ mod batched_rebuild_tests {
         let store = Store::new().unwrap();
         let nq = format!(
             "<{c}> <{SYNC_MARKER_PREDICATE}> \"1\"^^<http://www.w3.org/2001/XMLSchema#integer> <{g}> .\n\
-             <{c}> <https://repolex.ai/ontology/git-lex/git2/id> \"ccc\" <{g}> .\n",
+             <{c}> <https://subtexture.org/ontology/git-lex/git2/id> \"ccc\" <{g}> .\n",
             c = "https://example.org/Commit/ccc",
             g = "https://example.org/commits"
         );
@@ -1474,7 +1474,7 @@ mod batched_rebuild_tests {
     }
 
     fn now_line(s: &str, p: &str, o: &str) -> String {
-        format!("<https://repolex.ai/soul/Note/{s}> <{GL}{p}> \"{o}\" <{}> .\n", now_graph_iri())
+        format!("<https://subtexture.org/soul/Note/{s}> <{GL}{p}> \"{o}\" <{}> .\n", now_graph_iri())
     }
 
     fn now_quads(store: &Store) -> Vec<String> {
@@ -1696,7 +1696,7 @@ mod diffed_git_load_tests {
     #[test]
     fn file_tree_updates_by_path() {
         let (c, ft) = (g("commits"), g("filetree"));
-        let e = |p: &str| format!("<https://repolex.ai/git-lex/git2/IndexEntry/{p}>");
+        let e = |p: &str| format!("<https://subtexture.org/git-lex/git2/IndexEntry/{p}>");
         let tree = |head: &str, y_blob: &str| {
             let mut nq = String::new();
             for (p, blob) in [("x.md", "b1"), ("y.md", y_blob), ("z.md", "b3")] {
@@ -1734,8 +1734,8 @@ mod diffed_git_load_tests {
         let c = g("commits");
         let int = "^^<http://www.w3.org/2001/XMLSchema#integer>";
         let layer = format!(
-            "<https://repolex.ai/git-lex/git2/Commit/aaa> <{SYNC_MARKER_PREDICATE}> \"1\"{int} <{c}> .\n\
-             <https://repolex.ai/git-lex/git2/Commit/aaa> <https://repolex.ai/ontology/git-lex/git2/id> \"aaa\" <{c}> .\n"
+            "<https://subtexture.org/git-lex/git2/Commit/aaa> <{SYNC_MARKER_PREDICATE}> \"1\"{int} <{c}> .\n\
+             <https://subtexture.org/git-lex/git2/Commit/aaa> <https://subtexture.org/ontology/git-lex/git2/id> \"aaa\" <{c}> .\n"
         );
         let store = store_with(&layer);
         assert!(previous_git_layer(&root, &store).is_none(), "no copy");

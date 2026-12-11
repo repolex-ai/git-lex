@@ -34,7 +34,7 @@ Three common pitfalls that can produce zero rows without an error:
   the kit's namespace. The key path does not name the emitted IRI.
 - **Markdown body links use `md:linksTo` and connect File to File.** There is no
   `gl:linksTo`; markdown links emit as `md:linksTo` (full IRI
-  `https://repolex.ai/ontology/git-lex/md/linksTo`, under the auto-injected `md:` prefix).
+  `https://subtexture.org/ontology/git-lex/md/linksTo`, under the auto-injected `md:` prefix).
   Crucially, body links connect physical `git-lex:File` nodes (`?fromFile md:linksTo ?toFile`).
   To find the document expressing that file, hop across the bridge with `git-lex:fileId`
   (`?doc git-lex:fileId ?file`).
@@ -116,7 +116,7 @@ soul.Query.service: "git-lex"
 
 ```sparql
 SELECT ?doc ?date
-WHERE { ?doc <https://repolex.ai/ontology/git-lex/updatedDate> ?date }
+WHERE { ?doc <https://subtexture.org/ontology/git-lex/updatedDate> ?date }
 ORDER BY DESC(?date)
 LIMIT 20
 ```
@@ -184,8 +184,8 @@ Replace `day-56` with any fragment of the document's IRI:
 
 ```sparql
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-PREFIX gl:  <https://repolex.ai/ontology/git-lex/>
-PREFIX g2:  <https://repolex.ai/ontology/git-lex/git2/>
+PREFIX gl:  <https://subtexture.org/ontology/git-lex/>
+PREFIX g2:  <https://subtexture.org/ontology/git-lex/git2/>
 
 SELECT ?when ?event ?doc ?property ?value ?author WHERE {
   GRAPH <git-lex/LexHistoryGraph> {
@@ -213,8 +213,8 @@ Run with `git lex history-graph "<query>"`. An assertion and its retraction are 
 
 ```sparql
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
-PREFIX gl:  <https://repolex.ai/ontology/git-lex/>
-PREFIX g2:  <https://repolex.ai/ontology/git-lex/git2/>
+PREFIX gl:  <https://subtexture.org/ontology/git-lex/>
+PREFIX g2:  <https://subtexture.org/ontology/git-lex/git2/>
 
 SELECT ?doc ?property ?value ?born (MIN(?retracted) AS ?died) WHERE {
   GRAPH <git-lex/LexHistoryGraph> {

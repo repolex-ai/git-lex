@@ -624,8 +624,8 @@ mod tests {
         assert_eq!(kind(Kind::Date, "2026-11-17"), "2026-11-17^^date");
         assert_eq!(kind(Kind::DateTime, "2026-11-17T09:00:00-08:00"), "2026-11-17T09:00:00-08:00^^dateTime");
         assert_eq!(kind(Kind::DateTime, "2026-11-17T09:00:00.25Z"), "2026-11-17T09:00:00.25Z^^dateTime");
-        assert_eq!(kind(Kind::Iri, "<soul/Query/recent>"), "<https://repolex.ai/soul/Query/recent>");
-        assert_eq!(kind(Kind::Iri, "soul/Query/recent"), "<https://repolex.ai/soul/Query/recent>");
+        assert_eq!(kind(Kind::Iri, "<soul/Query/recent>"), "<https://subtexture.org/soul/Query/recent>");
+        assert_eq!(kind(Kind::Iri, "soul/Query/recent"), "<https://subtexture.org/soul/Query/recent>");
         assert_eq!(kind(Kind::Iri, "http://e/x"), "<http://e/x>");
         // A value that does not fit its kind is refused, saying what fits.
         for (k, bad, takes) in [

@@ -352,9 +352,9 @@ const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 /// The class of a graph a query with no GRAPH sees, and of a graph that
 /// holds an ontology (git-lex.ttl 0.22.0; each sits under the base class of
 /// the same meaning in subtexture.ttl 0.6.0).
-pub const CURRENT_GRAPH_CLASS: &str = "https://repolex.ai/ontology/git-lex/CurrentGraph";
-pub const ONTOLOGY_GRAPH_CLASS: &str = "https://repolex.ai/ontology/git-lex/OntologyGraph";
-pub const NAMED_GRAPH_CLASS: &str = "https://repolex.ai/ontology/git-lex/NamedGraph";
+pub const CURRENT_GRAPH_CLASS: &str = "https://subtexture.org/ontology/git-lex/CurrentGraph";
+pub const ONTOLOGY_GRAPH_CLASS: &str = "https://subtexture.org/ontology/git-lex/OntologyGraph";
+pub const NAMED_GRAPH_CLASS: &str = "https://subtexture.org/ontology/git-lex/NamedGraph";
 
 /// The graphs this store describes as being of `class`: the subjects typed
 /// with it in the store's unnamed graph, which holds one description per
@@ -474,7 +474,7 @@ fn old_address_in(root: &std::path::Path, base: &str, printed: &str) -> Option<S
 
 /// The shared layer of names that no store holds; a query may use them and
 /// the rewrite asks for each engine's own spelling.
-pub const SUBTEXTURE_NS: &str = "https://repolex.ai/ontology/subtexture/";
+pub const SUBTEXTURE_NS: &str = "https://subtexture.org/ontology/subtexture/";
 
 /// Run a query that came from outside git-lex: `git lex query`, a saved
 /// query, gitlexd's HTTP route. git-lex's own working queries do not come
@@ -871,14 +871,14 @@ pub fn multivalue_teaching_line() -> &'static str {
 /// down. The convention is the app-tier pattern (`ontology/<short>/`);
 /// there is no `ontology/kit/` tier.
 pub fn conventional_kit_namespace(short: &str) -> String {
-    format!("https://repolex.ai/ontology/{}/", short)
+    format!("https://subtexture.org/ontology/{}/", short)
 }
 
 /// The address every instance and graph in this repo's store sits under
-/// (per goodlux): `https://repolex.ai/{squad}/{store}/` when
+/// (per goodlux): `https://subtexture.org/{squad}/{store}/` when
 /// `.lex/repo.yml` names both, where the store name is the username for a
 /// soul's store. A repo that names neither is a plain repo of markdown and
-/// keeps `https://repolex.ai/`. Ontology addresses never carry it.
+/// keeps `https://subtexture.org/`. Ontology addresses never carry it.
 pub fn store_root_at(root: &std::path::Path) -> String {
     let y = RepoYml::load(root);
     match (y.squad.as_deref(), y.username.as_deref()) {
@@ -890,13 +890,13 @@ pub fn store_root_at(root: &std::path::Path) -> String {
 }
 
 /// Where every address begins, and where the ontology lives
-/// (`https://repolex.ai/ontology/...`).
-pub const PLATFORM_ROOT: &str = "https://repolex.ai/";
+/// (`https://subtexture.org/ontology/...`).
+pub const PLATFORM_ROOT: &str = "https://subtexture.org/";
 
 /// The repo's a-box namespace base — DERIVED, never configured and never
 /// hardcoded (per goodlux: nothing is hardcoded to the soul kit).
 ///
-/// Derivation: `https://repolex.ai/<ns>` where `<ns>` is
+/// Derivation: `https://subtexture.org/<ns>` where `<ns>` is
 ///   1. the domain kit's short name (`kit: soul` → `soul`);
 ///   2. else the repo.yml `name:`, slugified — kit-less repos get their
 ///      own namespace instead of being wrongly stamped `soul`;
@@ -1867,12 +1867,12 @@ pub fn prefix_bindings_at(root: Option<&std::path::Path>) -> Vec<(String, String
     }
 
     let mut defaults = vec![
-        ("git:".to_string(), "https://repolex.ai/ontology/git-lex/git/".to_string()),
-        ("git-lex:".to_string(), "https://repolex.ai/ontology/git-lex/".to_string()),
-        ("git2:".to_string(), "https://repolex.ai/ontology/git-lex/git2/".to_string()),
-        ("md:".to_string(), "https://repolex.ai/ontology/git-lex/md/".to_string()),
-        ("fm:".to_string(), "https://repolex.ai/ontology/git-lex/fm/".to_string()),
-        ("subtexture:".to_string(), "https://repolex.ai/ontology/subtexture/".to_string()),
+        ("git:".to_string(), "https://subtexture.org/ontology/git-lex/git/".to_string()),
+        ("git-lex:".to_string(), "https://subtexture.org/ontology/git-lex/".to_string()),
+        ("git2:".to_string(), "https://subtexture.org/ontology/git-lex/git2/".to_string()),
+        ("md:".to_string(), "https://subtexture.org/ontology/git-lex/md/".to_string()),
+        ("fm:".to_string(), "https://subtexture.org/ontology/git-lex/fm/".to_string()),
+        ("subtexture:".to_string(), "https://subtexture.org/ontology/subtexture/".to_string()),
         ("rdf:".to_string(), "http://www.w3.org/1999/02/22-rdf-syntax-ns#".to_string()),
         ("rdfs:".to_string(), "http://www.w3.org/2000/01/rdf-schema#".to_string()),
         ("owl:".to_string(), "http://www.w3.org/2002/07/owl#".to_string()),
@@ -2234,7 +2234,7 @@ mod service_tests {
     #[test]
     fn a_service_pattern_stays_on_the_machine_and_names_syrinxd() {
         let store = Store::new().unwrap();
-        let q = "SELECT ?s WHERE { SERVICE <https://repolex.ai/ontology/pan/> { ?s ?p ?o } }";
+        let q = "SELECT ?s WHERE { SERVICE <https://subtexture.org/ontology/pan/> { ?s ?p ?o } }";
         for outcome in [w3c_query_at(None, &store, q), w3c_query_union_at(None, &store, q)] {
             match outcome {
                 Err(W3cQueryError::Eval(e)) => {
@@ -2270,10 +2270,10 @@ mod w3c_query_tests {
     fn store_with_one_fact() -> Store {
         let store = Store::new().unwrap();
         store.insert(Quad::new(
-            NamedNode::new("https://repolex.ai/soul/Memory/x.md").unwrap(),
-            NamedNode::new("https://repolex.ai/ontology/git-lex/fm/title").unwrap(),
+            NamedNode::new("https://subtexture.org/soul/Memory/x.md").unwrap(),
+            NamedNode::new("https://subtexture.org/ontology/git-lex/fm/title").unwrap(),
             Literal::new_simple_literal("hello"),
-            GraphName::NamedNode(NamedNode::new("https://repolex.ai/git-lex/NamedGraph/now").unwrap()),
+            GraphName::NamedNode(NamedNode::new("https://subtexture.org/git-lex/NamedGraph/now").unwrap()),
         ).as_ref()).unwrap();
         store
     }
@@ -2281,7 +2281,7 @@ mod w3c_query_tests {
     #[test]
     fn select_produces_w3c_bindings() {
         let store = store_with_one_fact();
-        match w3c_query(&store, "SELECT ?s ?o WHERE { GRAPH <https://repolex.ai/git-lex/NamedGraph/now> { ?s ?p ?o } }").unwrap() {
+        match w3c_query(&store, "SELECT ?s ?o WHERE { GRAPH <https://subtexture.org/git-lex/NamedGraph/now> { ?s ?p ?o } }").unwrap() {
             W3cQueryOutcome::Solutions(v) => {
                 assert_eq!(v["head"]["vars"], serde_json::json!(["s", "o"]));
                 let b = &v["results"]["bindings"][0];
@@ -2304,7 +2304,7 @@ mod w3c_query_tests {
             _ => panic!("expected boolean"),
         }
         // The same fact IS visible when the graph is named.
-        match w3c_query(&store, "ASK { GRAPH <https://repolex.ai/git-lex/NamedGraph/now> { ?s ?p \"hello\" } }").unwrap() {
+        match w3c_query(&store, "ASK { GRAPH <https://subtexture.org/git-lex/NamedGraph/now> { ?s ?p \"hello\" } }").unwrap() {
             W3cQueryOutcome::Boolean(v) => assert_eq!(v["boolean"], true),
             _ => panic!("expected boolean"),
         }
@@ -2328,12 +2328,12 @@ mod kit_prefix_tests {
     fn name_match_wins_over_declaration_order() {
         // copia.ttl declares git-lex: and soul: BEFORE its own copia: —
         // the kit's own prefix must win by NAME, not by position.
-        let ttl = "@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .\n\
-                   @prefix soul:  <https://repolex.ai/ontology/kit/soul/> .\n\
-                   @prefix copia: <https://repolex.ai/ontology/kit/copia/> .\n";
+        let ttl = "@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .\n\
+                   @prefix soul:  <https://subtexture.org/ontology/kit/soul/> .\n\
+                   @prefix copia: <https://subtexture.org/ontology/kit/copia/> .\n";
         assert_eq!(
             extract_kit_prefix(ttl, "copia"),
-            Some(("copia".into(), "https://repolex.ai/ontology/kit/copia/".into()))
+            Some(("copia".into(), "https://subtexture.org/ontology/kit/copia/".into()))
         );
     }
 
@@ -2341,10 +2341,10 @@ mod kit_prefix_tests {
     fn migrated_namespace_is_followed() {
         // THE flip test: when a kit's TTL moves off the kit/ tier, every
         // consumer derives the new namespace with zero code changes.
-        let ttl = "@prefix soul: <https://repolex.ai/ontology/soul/> .\n";
+        let ttl = "@prefix soul: <https://subtexture.org/ontology/soul/> .\n";
         assert_eq!(
             extract_kit_prefix(ttl, "soul"),
-            Some(("soul".into(), "https://repolex.ai/ontology/soul/".into()))
+            Some(("soul".into(), "https://subtexture.org/ontology/soul/".into()))
         );
     }
 
@@ -2352,7 +2352,7 @@ mod kit_prefix_tests {
     fn no_declaration_yields_none_boilerplate_ignored() {
         let ttl = "@prefix sh:  <http://www.w3.org/ns/shacl#> .\n\
                    @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .\n\
-                   @prefix git-lex: <https://repolex.ai/ontology/git-lex/> .\n";
+                   @prefix git-lex: <https://subtexture.org/ontology/git-lex/> .\n";
         assert_eq!(extract_kit_prefix(ttl, "soul"), None);
     }
 
@@ -2377,14 +2377,14 @@ mod kit_prefix_syntax_tests {
         // could not read would silently fall through to the conventional
         // fallback).
         for ttl in [
-            "PREFIX soul: <https://repolex.ai/ontology/soul/> .\n",
-            "prefix soul: <https://repolex.ai/ontology/soul/> .\n",
-            "@prefix\tsoul: <https://repolex.ai/ontology/soul/> .\n",
-            "@prefix  soul:  <https://repolex.ai/ontology/soul/> .\n",
+            "PREFIX soul: <https://subtexture.org/ontology/soul/> .\n",
+            "prefix soul: <https://subtexture.org/ontology/soul/> .\n",
+            "@prefix\tsoul: <https://subtexture.org/ontology/soul/> .\n",
+            "@prefix  soul:  <https://subtexture.org/ontology/soul/> .\n",
         ] {
             assert_eq!(
                 extract_kit_prefix(ttl, "soul"),
-                Some(("soul".into(), "https://repolex.ai/ontology/soul/".into())),
+                Some(("soul".into(), "https://subtexture.org/ontology/soul/".into())),
                 "failed on: {ttl:?}"
             );
         }
@@ -2450,7 +2450,7 @@ mod prefix_explanation_tests {
     /// The whole point: name the prefix, and say what IS bound.
     #[test]
     fn names_the_unbound_prefix_and_lists_what_is_bound() {
-        let q = "PREFIX soul: <https://repolex.ai/ontology/soul/>\nSELECT ?s WHERE { ?s a copia:Place }";
+        let q = "PREFIX soul: <https://subtexture.org/ontology/soul/>\nSELECT ?s WHERE { ?s a copia:Place }";
         let msg = explain_unbound_prefix(q, DUMP).expect("an unbound prefix must be explained");
         assert!(msg.contains("copia:"), "must name the offender:\n{msg}");
         assert!(msg.contains("soul:"), "must list what is bound:\n{msg}");
@@ -2460,7 +2460,7 @@ mod prefix_explanation_tests {
     /// message. A confident wrong explanation is worse than a noisy true one.
     #[test]
     fn other_parse_errors_are_not_explained() {
-        let q = "PREFIX soul: <https://repolex.ai/ontology/soul/>\nSELECT ?s WHERE { ?s a soul:Journal ";
+        let q = "PREFIX soul: <https://subtexture.org/ontology/soul/>\nSELECT ?s WHERE { ?s a soul:Journal ";
         assert!(explain_unbound_prefix(q, "expected one of \",\", \".\", \";\"").is_none());
     }
 
@@ -2469,7 +2469,7 @@ mod prefix_explanation_tests {
     /// of the query body — i.e. always. Every real query has a body.
     #[test]
     fn body_lines_do_not_abandon_the_scan() {
-        let q = "PREFIX soul: <https://repolex.ai/ontology/soul/>\nSELECT ?s\nWHERE { ?s a copia:Place }\nLIMIT 1";
+        let q = "PREFIX soul: <https://subtexture.org/ontology/soul/>\nSELECT ?s\nWHERE { ?s a copia:Place }\nLIMIT 1";
         let msg = explain_unbound_prefix(q, DUMP)
             .expect("a multi-line body must still produce an explanation");
         assert!(msg.contains("copia:"));
@@ -2478,7 +2478,7 @@ mod prefix_explanation_tests {
     /// Colons inside full IRIs and literals are not prefixes.
     #[test]
     fn iris_and_literals_are_not_mistaken_for_prefixes() {
-        let q = "PREFIX soul: <https://repolex.ai/ontology/soul/>\n\
+        let q = "PREFIX soul: <https://subtexture.org/ontology/soul/>\n\
                  SELECT ?s WHERE { ?s <https://example.org/a:b> \"note: not a prefix\" }";
         assert!(explain_unbound_prefix(q, DUMP).is_none(),
             "an IRI's scheme colon and a literal's colon must not be read as prefixes");
@@ -2721,12 +2721,12 @@ mod store_root_and_public_view_tests {
     #[test]
     fn a_store_with_a_squad_and_a_name_has_a_root_of_its_own() {
         let named = repo("named", "name: W4R3Z\nsquad: 7r1pl3f0rc3\nusername: w4r3z\n");
-        assert_eq!(store_root_at(&named), "https://repolex.ai/7r1pl3f0rc3/w4r3z/");
+        assert_eq!(store_root_at(&named), "https://subtexture.org/7r1pl3f0rc3/w4r3z/");
         // A plain repo of markdown, and one with half a name or an unusable
         // one, keep the platform root.
         // A plain repository is stored under `default` and its folder name,
         // dashes and all; an agent's reserved words do not apply to a store.
-        for (store, root) in [("repolex-development-docs", "https://repolex.ai/default/repolex-development-docs/"), ("subtexture", "https://repolex.ai/default/subtexture/")] {
+        for (store, root) in [("repolex-development-docs", "https://subtexture.org/default/repolex-development-docs/"), ("subtexture", "https://subtexture.org/default/subtexture/")] {
             let yml = format!("name: x\nsquad: default\nusername: {store}\n");
             assert_eq!(store_root_at(&repo("folder", &yml)), root);
         }
@@ -2749,22 +2749,22 @@ mod store_root_and_public_view_tests {
     fn a_query_with_no_graph_sees_the_current_graphs_and_the_descriptions() {
         let store = Store::new().unwrap();
         let data = "\
-<https://repolex.ai/soul/Note/a> <https://ex/title> \"now\" <https://repolex.ai/git-lex/NamedGraph/now> .\n\
-<https://repolex.ai/soul/Note/a> <https://ex/title> \"then\" <https://repolex.ai/git-lex/LexHistoryGraph> .\n";
+<https://subtexture.org/soul/Note/a> <https://ex/title> \"now\" <https://subtexture.org/git-lex/NamedGraph/now> .\n\
+<https://subtexture.org/soul/Note/a> <https://ex/title> \"then\" <https://subtexture.org/git-lex/LexHistoryGraph> .\n";
         store.load_from_slice(RdfFormat::NQuads, data.as_bytes()).unwrap();
         let titles = "SELECT ?t WHERE { ?s <https://ex/title> ?t }";
         assert_eq!(rows(None, &store, titles), 2, "nothing described: every graph");
 
         let described = format!(
-            "<https://repolex.ai/git-lex/NamedGraph/now> <{RDF_TYPE}> <{CURRENT_GRAPH_CLASS}> .\n\
-             <https://repolex.ai/git-lex/NamedGraph/now> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n\
-             <https://repolex.ai/git-lex/LexHistoryGraph> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n"
+            "<https://subtexture.org/git-lex/NamedGraph/now> <{RDF_TYPE}> <{CURRENT_GRAPH_CLASS}> .\n\
+             <https://subtexture.org/git-lex/NamedGraph/now> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n\
+             <https://subtexture.org/git-lex/LexHistoryGraph> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n"
         );
         store.load_from_slice(RdfFormat::NQuads, described.as_bytes()).unwrap();
         assert_eq!(rows(None, &store, titles), 1, "the current graph only");
         assert_eq!(rows(None, &store, &format!("SELECT ?g WHERE {{ ?g a <{NAMED_GRAPH_CLASS}> }}")), 2, "the descriptions are in view");
         // Named in full or short, a graph is read whatever it is.
-        assert_eq!(rows(None, &store, "SELECT ?t WHERE { GRAPH <https://repolex.ai/git-lex/LexHistoryGraph> { ?s <https://ex/title> ?t } }"), 1);
+        assert_eq!(rows(None, &store, "SELECT ?t WHERE { GRAPH <https://subtexture.org/git-lex/LexHistoryGraph> { ?s <https://ex/title> ?t } }"), 1);
         assert_eq!(rows(None, &store, "SELECT ?t WHERE { GRAPH <git-lex/LexHistoryGraph> { <soul/Note/a> <https://ex/title> ?t } }"), 1);
         assert_eq!(described_graphs(&store, CURRENT_GRAPH_CLASS).len(), 1);
     }
@@ -2776,17 +2776,17 @@ mod store_root_and_public_view_tests {
     fn an_address_written_the_old_way_is_refused_and_the_short_form_named() {
         let root = repo("old", "name: W4R3Z\nsquad: 7r1pl3f0rc3\nusername: w4r3z\n");
         let store = Store::new().unwrap();
-        let mine = "<https://repolex.ai/7r1pl3f0rc3/w4r3z/soul/Note/a> <https://ex/title> \"now\" <https://repolex.ai/7r1pl3f0rc3/w4r3z/git-lex/NamedGraph/now> .\n";
+        let mine = "<https://subtexture.org/7r1pl3f0rc3/w4r3z/soul/Note/a> <https://ex/title> \"now\" <https://subtexture.org/7r1pl3f0rc3/w4r3z/git-lex/NamedGraph/now> .\n";
         store.load_from_slice(RdfFormat::NQuads, mine.as_bytes()).unwrap();
         assert_eq!(rows(Some(&root), &store, "SELECT ?t WHERE { GRAPH <git-lex/NamedGraph/now> { <soul/Note/a> <https://ex/title> ?t } }"), 1);
         let Err(W3cQueryError::Parse(why)) =
-            public_query(Some(&root), &store, "SELECT ?t WHERE { GRAPH <https://repolex.ai/git-lex/NamedGraph/now> { ?s ?p ?t } }")
+            public_query(Some(&root), &store, "SELECT ?t WHERE { GRAPH <https://subtexture.org/git-lex/NamedGraph/now> { ?s ?p ?t } }")
         else {
             panic!("an old address must be refused");
         };
-        assert!(why.contains("<git-lex/NamedGraph/now>") && why.contains("https://repolex.ai/7r1pl3f0rc3/w4r3z/"), "{why}");
+        assert!(why.contains("<git-lex/NamedGraph/now>") && why.contains("https://subtexture.org/7r1pl3f0rc3/w4r3z/"), "{why}");
         // Ontology names are not instance addresses and are left alone.
-        assert_eq!(rows(Some(&root), &store, "SELECT ?s WHERE { ?s a <https://repolex.ai/ontology/git-lex/Thing> }"), 0);
+        assert_eq!(rows(Some(&root), &store, "SELECT ?s WHERE { ?s a <https://subtexture.org/ontology/git-lex/Thing> }"), 0);
         // The stored one-line form of a saved query keeps addresses short.
         let line = stored_query::canonical_sparql(Some(&root), "SELECT ?t WHERE {\n  GRAPH <git-lex/NamedGraph/now> { <soul/Note/a> <https://ex/title> ?t } # c\n}").unwrap();
         assert!(line.contains("GRAPH <git-lex/NamedGraph/now>") && line.contains("<soul/Note/a>") && !line.contains("7r1pl3f0rc3"), "{line}");
@@ -2834,19 +2834,19 @@ mod may_read_store_tests {
 
     const MINE: &str = "1111111111111111111111111111111111111111";
     const THEIRS: &str = "2222222222222222222222222222222222222222";
-    const NOW: &str = "https://repolex.ai/sq/me/git-lex/NamedGraph/now";
-    const ME: &str = "https://repolex.ai/sq/me/soul/Soul/me";
+    const NOW: &str = "https://subtexture.org/sq/me/git-lex/NamedGraph/now";
+    const ME: &str = "https://subtexture.org/sq/me/soul/Soul/me";
 
     fn store(visibility: Option<&str>, readable_by: Option<&str>) -> Store {
         let store = Store::new().unwrap();
         let mut nq = format!(
-            "<{NOW}> <{RDF_TYPE}> <{CURRENT_GRAPH_CLASS}> .\n<{NOW}> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n<{NOW}> <https://repolex.ai/ontology/git-lex/owner> <{ME}> .\n"
+            "<{NOW}> <{RDF_TYPE}> <{CURRENT_GRAPH_CLASS}> .\n<{NOW}> <{RDF_TYPE}> <{NAMED_GRAPH_CLASS}> .\n<{NOW}> <https://subtexture.org/ontology/git-lex/owner> <{ME}> .\n"
         );
         if let Some(v) = visibility {
-            nq.push_str(&format!("<{NOW}> <https://repolex.ai/ontology/git-lex/visibility> \"{v}\" .\n"));
+            nq.push_str(&format!("<{NOW}> <https://subtexture.org/ontology/git-lex/visibility> \"{v}\" .\n"));
         }
         if let Some(r) = readable_by {
-            nq.push_str(&format!("<{NOW}> <https://repolex.ai/ontology/git-lex/readableBy> <{r}> .\n"));
+            nq.push_str(&format!("<{NOW}> <https://subtexture.org/ontology/git-lex/readableBy> <{r}> .\n"));
         }
         store.load_from_slice(RdfFormat::NQuads, nq.as_bytes()).unwrap();
         store
@@ -2857,9 +2857,9 @@ mod may_read_store_tests {
     #[test]
     fn a_store_answers_its_own_agent_and_whoever_its_description_lets_in() {
         let me = caller(MINE, ME, Some("sq"));
-        let other = caller(THEIRS, "https://repolex.ai/sq/them/soul/Soul/them", Some("sq"));
-        let stranger = caller(THEIRS, "https://repolex.ai/elsewhere/x/soul/Soul/x", Some("elsewhere"));
-        let person = tessera::Owner { owner: "https://repolex.ai/sq/person/soul/Soul/person".into(), genesis: THEIRS.into(), since: 0 };
+        let other = caller(THEIRS, "https://subtexture.org/sq/them/soul/Soul/them", Some("sq"));
+        let stranger = caller(THEIRS, "https://subtexture.org/elsewhere/x/soul/Soul/x", Some("elsewhere"));
+        let person = tessera::Owner { owner: "https://subtexture.org/sq/person/soul/Soul/person".into(), genesis: THEIRS.into(), since: 0 };
         let status = |r: Result<(), tessera::Denial>| r.map_err(|d| d.http_status());
 
         for said in [None, Some("private"), Some("not-a-word")] {
@@ -2871,10 +2871,10 @@ mod may_read_store_tests {
             assert_eq!(status(may_read_store(Some(&other), MINE, &s, Some(&person))), Ok(()), "{said:?}");
         }
         // Its own agent is known by first commit, whatever address it carries.
-        let renamed = caller(MINE, "https://repolex.ai/soul/Soul/old-address", None);
+        let renamed = caller(MINE, "https://subtexture.org/soul/Soul/old-address", None);
         assert_eq!(status(may_read_store(Some(&renamed), MINE, &store(None, None), None)), Ok(()));
 
-        let shared = store(Some("shared"), Some("https://repolex.ai/sq"));
+        let shared = store(Some("shared"), Some("https://subtexture.org/sq"));
         assert_eq!(status(may_read_store(Some(&other), MINE, &shared, None)), Ok(()), "a squad it is shared with");
         assert_eq!(status(may_read_store(Some(&stranger), MINE, &shared, None)), Err(403));
         assert_eq!(status(may_read_store(None, MINE, &store(Some("public"), None), None)), Ok(()));

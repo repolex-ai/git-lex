@@ -315,7 +315,7 @@ pub(crate) fn cmd_create(
     // base per repo (kit short name, else repo name; NEVER hardcoded,
     // per goodlux), so the JSON payload matches what the
     // extraction pipeline will produce on the next sync. A soul-kit repo
-    // gets https://repolex.ai/soul/{path}; other kits get their own base.
+    // gets https://subtexture.org/soul/{path}; other kits get their own base.
     let rel = filepath.strip_prefix(&root).unwrap_or(&filepath);
     let uri = resource_uri(&rel.to_string_lossy().replace('\\', "/"));
 

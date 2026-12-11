@@ -3,7 +3,7 @@
 This guide describes how to define **document types** and ontologies for a `git-lex` kit. It covers ontology file paths, class definitions, identifier setup, enums, and reference properties.
 
 The authoritative example of kit ontology configuration is the `soul` kit ontology:
-[`git-lex-kit-soul/ontology/soul/soul.ttl`](https://repolex.ai/ontology/soul/soul.ttl).
+[`git-lex-kit-soul/ontology/soul/soul.ttl`](https://subtexture.org/ontology/soul/soul.ttl).
 
 ---
 
@@ -18,7 +18,7 @@ becomes three things at once: the folder name, the namespace prefix, and the
 last segment of the namespace IRI:
 
 ```turtle
-@prefix garden: <https://repolex.ai/ontology/garden/> .
+@prefix garden: <https://subtexture.org/ontology/garden/> .
 ```
 
 If your kit belongs to an application that has its own repo (like copia), the
@@ -36,13 +36,13 @@ Every ontology file starts the same way — prefixes, then a header naming the
 ontology itself:
 
 ```turtle
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
-@prefix garden:  <https://repolex.ai/ontology/garden/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
+@prefix garden:  <https://subtexture.org/ontology/garden/> .
 @prefix owl:     <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs:    <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:     <http://www.w3.org/2001/XMLSchema#> .
 
-<https://repolex.ai/ontology/garden> a owl:Ontology ;
+<https://subtexture.org/ontology/garden> a owl:Ontology ;
     rdfs:label "Garden Kit Ontology" ;
     rdfs:comment "What this kit is for, in one sentence." ;
     owl:versionInfo "0.1.0" .
@@ -119,7 +119,7 @@ garden:plantId a owl:DatatypeProperty ;
 - ids are human-readable, lowercase, hyphenated strings the author picks
   (`"back-porch-fern"`), unique **within the class** — enforced at save.
 - The id is what gives the Thing its address in the graph:
-  `https://repolex.ai/garden/Plant/back-porch-fern`. Files can move; the id
+  `https://subtexture.org/garden/Plant/back-porch-fern`. Files can move; the id
   (and therefore the address) doesn't.
 
 ## Simple Properties
@@ -226,8 +226,8 @@ brackets are treated as part of the id:
 garden.Plant.livesInBedId: <garden/Bed/south-wall>
 ```
 
-    you meant   →   https://repolex.ai/garden/Bed/south-wall
-    you got     →   https://repolex.ai/garden/Bed/%3Cgarden/Bed/south-wall%3E
+    you meant   →   https://subtexture.org/garden/Bed/south-wall
+    you got     →   https://subtexture.org/garden/Bed/%3Cgarden/Bed/south-wall%3E
 
 No warning. The reference simply points at an address nothing describes, and
 every query that joins on it silently returns nothing.
@@ -338,5 +338,5 @@ Everything else — the skeleton, enums, comments, publishing — is identical.
 When the ontology changes: commit in the source repo, then run the publish
 flow (`subtexture/tools/ontology-publish` from the source repo root). It
 copies to the kit repo, pushes both, and updates the live copy at
-`https://repolex.ai/ontology/<name>/`. Repos pick the change up on their next
+`https://subtexture.org/ontology/<name>/`. Repos pick the change up on their next
 `git lex kit-update`.

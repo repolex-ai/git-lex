@@ -1105,7 +1105,7 @@ mod bounded_datatype_tests {
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
 
 t:LookScoreValue a rdfs:Datatype ;
     owl:onDatatype xsd:integer ;
@@ -1120,7 +1120,7 @@ t:lookTechnicalScore a owl:DatatypeProperty ;
 
     fn shapes_for(ttl: &str) -> String {
         let store = git_lex::kit::load_ttl_str(ttl, "test").expect("ttl loads");
-        generate_shapes_from_store(&store, "t", "https://repolex.ai/ontology/t/", "test")
+        generate_shapes_from_store(&store, "t", "https://subtexture.org/ontology/t/", "test")
             .expect("shapes generate")
     }
 
@@ -1137,9 +1137,9 @@ t:lookTechnicalScore a owl:DatatypeProperty ;
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix st: <https://repolex.ai/ontology/subtexture/> .
-@prefix gl: <https://repolex.ai/ontology/git-lex/> .
-@prefix t: <https://repolex.ai/ontology/t/> .
+@prefix st: <https://subtexture.org/ontology/subtexture/> .
+@prefix gl: <https://subtexture.org/ontology/git-lex/> .
+@prefix t: <https://subtexture.org/ontology/t/> .
 
 st:Thing a owl:Class .
 st:id a owl:ObjectProperty ; rdfs:domain st:Thing ; rdfs:range st:Thing .
@@ -1157,13 +1157,13 @@ t:Entry a owl:Class ; rdfs:subClassOf gl:Thing .
 t:pointsAt a owl:ObjectProperty ; rdfs:domain t:Entry ; rdfs:range st:Thing .
 "#;
         let shapes = shapes_for(ttl);
-        let id_alt = "sh:path [ sh:alternativePath ( <https://repolex.ai/ontology/git-lex/id> <https://repolex.ai/ontology/subtexture/id> ) ]";
-        let title_alt = "sh:path [ sh:alternativePath ( <https://repolex.ai/ontology/git-lex/title> <https://repolex.ai/ontology/subtexture/title> ) ]";
+        let id_alt = "sh:path [ sh:alternativePath ( <https://subtexture.org/ontology/git-lex/id> <https://subtexture.org/ontology/subtexture/id> ) ]";
+        let title_alt = "sh:path [ sh:alternativePath ( <https://subtexture.org/ontology/git-lex/title> <https://subtexture.org/ontology/subtexture/title> ) ]";
         assert_eq!(shapes.matches(id_alt).count(), 1, "{shapes}");
         assert_eq!(shapes.matches(title_alt).count(), 1, "{shapes}");
         // No second shape under the base spelling alone.
-        assert!(!shapes.contains("sh:path <https://repolex.ai/ontology/subtexture/id>"), "{shapes}");
-        assert!(!shapes.contains("sh:path <https://repolex.ai/ontology/subtexture/title>"), "{shapes}");
+        assert!(!shapes.contains("sh:path <https://subtexture.org/ontology/subtexture/id>"), "{shapes}");
+        assert!(!shapes.contains("sh:path <https://subtexture.org/ontology/subtexture/title>"), "{shapes}");
         // git-lex's required id still holds for the kit class, across the bridge.
         let rest = &shapes[shapes.find(id_alt).unwrap()..];
         let id_shape = &rest[..rest.find("    ] ;").unwrap()];
@@ -1182,8 +1182,8 @@ t:pointsAt a owl:ObjectProperty ; rdfs:domain t:Entry ; rdfs:range st:Thing .
         let ttl = r#"
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix t: <https://repolex.ai/ontology/t/> .
-@prefix gl: <https://repolex.ai/ontology/git-lex/> .
+@prefix t: <https://subtexture.org/ontology/t/> .
+@prefix gl: <https://subtexture.org/ontology/git-lex/> .
 
 t:Place a owl:Class .
 t:Being a owl:Class .
@@ -1250,7 +1250,7 @@ t:takeName a owl:DatatypeProperty ; rdfs:domain t:ScenarioTake ; rdfs:range <htt
     /// lands, this test should fail and be rewritten to prove it.
     #[test]
     fn dangling_reference_satisfies_a_qualified_shape() {
-        let dangling = "https://repolex.ai/copia/Place/this-place-does-not-exist";
+        let dangling = "https://subtexture.org/copia/Place/this-place-does-not-exist";
         assert!(dangling.contains("/Place/"),
             "a dangling reference is indistinguishable from a real one to a path pattern — \
              that IS the gap, and it is why a qualified restriction must not be read as an \
@@ -1265,7 +1265,7 @@ t:takeName a owl:DatatypeProperty ; rdfs:domain t:ScenarioTake ; rdfs:range <htt
         let ttl = r#"
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix t: <https://repolex.ai/ontology/t/> .
+@prefix t: <https://subtexture.org/ontology/t/> .
 t:Plain a owl:Class .
 t:plainName a owl:DatatypeProperty ; rdfs:domain t:Plain ; rdfs:range <http://www.w3.org/2001/XMLSchema#string> .
 "#;
@@ -1314,7 +1314,7 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Plain ; rdfs:range <http://ww
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
 t:Look a owl:Class .
 t:plainScore a owl:DatatypeProperty ;
     rdfs:domain t:Look ;
@@ -1340,8 +1340,8 @@ mod class_annotation_tests {
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 
 git-lex:foldered a owl:AnnotationProperty .
 git-lex:authoringGuidance a owl:AnnotationProperty ;
@@ -1359,7 +1359,7 @@ t:journalId a owl:DatatypeProperty ;
 "###;
         let store = git_lex::kit::load_ttl_str(ttl, "test").expect("ttl loads");
         let out =
-            generate_shapes_from_store(&store, "t", "https://repolex.ai/ontology/t/", "test")
+            generate_shapes_from_store(&store, "t", "https://subtexture.org/ontology/t/", "test")
                 .expect("shapes generate");
         assert!(out.contains("sh:path t:journalId"),
             "the real property must still shape:\n{out}");
@@ -1383,7 +1383,7 @@ mod template_hint_tests {
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
 
 t:LookScoreValue a rdfs:Datatype ;
     owl:onDatatype xsd:integer ;
@@ -1411,7 +1411,7 @@ t:lookTakenOn a owl:DatatypeProperty ;
     fn hints_for(ttl: &str) -> HashMap<String, String> {
         let store = git_lex::kit::load_ttl_str(ttl, "test").expect("ttl loads");
         let shapes =
-            generate_shapes_from_store(&store, "t", "https://repolex.ai/ontology/t/", "test")
+            generate_shapes_from_store(&store, "t", "https://subtexture.org/ontology/t/", "test")
                 .expect("shapes generate");
         parse_shacl_hints(&shapes, "t")
     }
@@ -1529,12 +1529,12 @@ ex:SceneShape a sh:NodeShape ;
         // IRIs carry the class in the path (the naming law, per goodlux).
         let ok = r#"
 @prefix ex: <http://example.org/> .
-ex:s1 a ex:Scene ; ex:relatedToId <https://repolex.ai/copia/Place/greenhouse>,
-                                  <https://repolex.ai/copia/Being/selkie> .
+ex:s1 a ex:Scene ; ex:relatedToId <https://subtexture.org/copia/Place/greenhouse>,
+                                  <https://subtexture.org/copia/Being/selkie> .
 "#;
         let no_being = r#"
 @prefix ex: <http://example.org/> .
-ex:s2 a ex:Scene ; ex:relatedToId <https://repolex.ai/copia/Place/greenhouse> .
+ex:s2 a ex:Scene ; ex:relatedToId <https://subtexture.org/copia/Place/greenhouse> .
 "#;
         assert_eq!(validate_with(PATTERN_SHAPES, ok), Ok(0),
             "sh:pattern inside sh:qualifiedValueShape IS supported — this is the form \
@@ -1613,8 +1613,8 @@ mod equivalent_property_tests {
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
-@prefix p:    <https://repolex.ai/ontology/p/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
+@prefix p:    <https://subtexture.org/ontology/p/> .
 
 t:Thing a owl:Class ;
     rdfs:subClassOf [ a owl:Restriction ; owl:onProperty t:id ; owl:cardinality 1 ] .
@@ -1630,7 +1630,7 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Node ; rdfs:range xsd:string 
 
     fn shapes_for(ttl: &str) -> String {
         let store = git_lex::kit::load_ttl_str(ttl, "test").expect("ttl loads");
-        generate_shapes_from_store(&store, "t", "https://repolex.ai/ontology/t/", "test")
+        generate_shapes_from_store(&store, "t", "https://subtexture.org/ontology/t/", "test")
             .expect("shapes generate")
     }
 
@@ -1648,7 +1648,7 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Node ; rdfs:range xsd:string 
         let out = shapes_for(SEAM_TTL);
         let node = node_shape(&out);
         assert!(
-            node.contains("sh:path [ sh:alternativePath ( <https://repolex.ai/ontology/p/id> t:id ) ] ;"),
+            node.contains("sh:path [ sh:alternativePath ( <https://subtexture.org/ontology/p/id> t:id ) ] ;"),
             "Node's own spelling p:id leads, the bridged t:id follows:\n{node}"
         );
         // One property shape for the id, not one per spelling.
@@ -1658,7 +1658,7 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Node ; rdfs:range xsd:string 
         let thing_start = out.find("t:ThingShape").expect("Thing shape present");
         let thing = &out[thing_start..];
         assert!(
-            thing.contains("sh:path [ sh:alternativePath ( t:id <https://repolex.ai/ontology/p/id> ) ] ;"),
+            thing.contains("sh:path [ sh:alternativePath ( t:id <https://subtexture.org/ontology/p/id> ) ] ;"),
             "Thing leads with t:id:\n{thing}"
         );
     }
@@ -1683,9 +1683,9 @@ t:plainName a owl:DatatypeProperty ; rdfs:domain t:Node ; rdfs:range xsd:string 
 @prefix owl:  <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
-@prefix s:    <https://repolex.ai/ontology/s/> .
-@prefix u:    <https://repolex.ai/ontology/u/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
+@prefix s:    <https://subtexture.org/ontology/s/> .
+@prefix u:    <https://subtexture.org/ontology/u/> .
 t:Thing a owl:Class .
 t:a a owl:DatatypeProperty ; rdfs:domain t:Thing ; rdfs:range xsd:dateTime .
 s:b a owl:DatatypeProperty ; owl:equivalentProperty t:a .
@@ -1693,7 +1693,7 @@ u:c a owl:DatatypeProperty ; owl:equivalentProperty s:b .
 "#;
         let out = shapes_for(ttl);
         assert!(
-            out.contains("sh:path [ sh:alternativePath ( t:a <https://repolex.ai/ontology/s/b> <https://repolex.ai/ontology/u/c> ) ] ;"),
+            out.contains("sh:path [ sh:alternativePath ( t:a <https://subtexture.org/ontology/s/b> <https://subtexture.org/ontology/u/c> ) ] ;"),
             "a≡b and b≡c must close into one path of all three, own spelling first:\n{out}"
         );
         assert!(out.contains("sh:datatype xsd:dateTime"), "datatype kept on the merged shape:\n{out}");
@@ -1733,17 +1733,17 @@ u:c a owl:DatatypeProperty ; owl:equivalentProperty s:b .
     fn node_with_only_its_own_spelling_satisfies_the_inherited_rule() {
         let shapes = shapes_for(SEAM_TTL);
         let own = r#"
-@prefix t: <https://repolex.ai/ontology/t/> .
-@prefix p: <https://repolex.ai/ontology/p/> .
-<https://repolex.ai/t/Node/n1> a t:Node ; p:id <https://repolex.ai/t/Node/n1> .
+@prefix t: <https://subtexture.org/ontology/t/> .
+@prefix p: <https://subtexture.org/ontology/p/> .
+<https://subtexture.org/t/Node/n1> a t:Node ; p:id <https://subtexture.org/t/Node/n1> .
 "#;
         let parents = r#"
-@prefix t: <https://repolex.ai/ontology/t/> .
-<https://repolex.ai/t/Node/n2> a t:Node ; t:id <https://repolex.ai/t/Node/n2> .
+@prefix t: <https://subtexture.org/ontology/t/> .
+<https://subtexture.org/t/Node/n2> a t:Node ; t:id <https://subtexture.org/t/Node/n2> .
 "#;
         let none = r#"
-@prefix t: <https://repolex.ai/ontology/t/> .
-<https://repolex.ai/t/Node/n3> a t:Node ; t:plainName "no id at all" .
+@prefix t: <https://subtexture.org/ontology/t/> .
+<https://subtexture.org/t/Node/n3> a t:Node ; t:plainName "no id at all" .
 "#;
         assert_eq!(violations(&shapes, own), Ok(0),
             "p:id alone must satisfy the rule declared on t:id:\n{shapes}");
@@ -1758,7 +1758,7 @@ u:c a owl:DatatypeProperty ; owl:equivalentProperty s:b .
     fn hints_index_every_spelling() {
         let shapes = shapes_for(SEAM_TTL);
         let hints = parse_shacl_hints(&shapes, "t");
-        let own = hints.get("<https://repolex.ai/ontology/p/id>").expect("foreign spelling indexed");
+        let own = hints.get("<https://subtexture.org/ontology/p/id>").expect("foreign spelling indexed");
         assert!(own.contains("required") && own.contains("IRI"), "{own}");
         let bridged = hints.get("t:id").expect("kit spelling indexed");
         assert!(bridged.contains("required") && bridged.contains("IRI"), "{bridged}");

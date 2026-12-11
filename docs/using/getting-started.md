@@ -51,7 +51,7 @@ git lex query '<soul/Query/soul-kit-recent>'            # Run one by its id
 2. It downloads the base kit and, with `--kit`, a domain kit on top (for
    example `soul`) from GitHub. See [Kits](kits.md) for where kits come from.
 3. It names the store. Every store has an org and a store name, and its
-   address is `https://repolex.ai/<org>/<store>/`. Pass them as `--org` and
+   address is `https://subtexture.org/<org>/<store>/`. Pass them as `--org` and
    `--store`; leave them off and `init` asks, suggesting `local` for the org
    and the folder's name for the store. Both are lowercase letters and digits
    (a plain store name may also have dashes) with at least one letter from `g`

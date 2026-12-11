@@ -211,7 +211,7 @@ mod tests {
             path: PathBuf::from("/tmp/notes"),
             org: Some("local".into()),
             store: Some("notes".into()),
-            address: Some("https://repolex.ai/local/notes/".into()),
+            address: Some("https://subtexture.org/local/notes/".into()),
             kit: "soul".into(),
             kits: vec!["base".into(), "soul".into()],
             is_soul: true,

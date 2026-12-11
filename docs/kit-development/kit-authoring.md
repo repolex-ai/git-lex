@@ -95,12 +95,12 @@ being brought up to date, follows this one:
 - **Layout:** `ontology/<kit>/<kit>.ttl`, `content/`, `harness/`, `www/`.
   `scaffold/` is the pre-migration layer: it still installs, so an old kit can
   add `content/` beside it, but put nothing new in `scaffold/`.
-- **Namespace:** `https://repolex.ai/ontology/<kit>/`. A query has to write
+- **Namespace:** `https://subtexture.org/ontology/<kit>/`. A query has to write
   the same namespace in its `PREFIX`, and nothing checks it: a wrong one
   returns no rows, with no error. (Canon still uses the older
-  `https://repolex.ai/ontology/kit/canon/`.)
+  `https://subtexture.org/ontology/kit/canon/`.)
 - **Classes** subclass `git-lex:Thing` (prefix `git-lex:`,
-  `https://repolex.ai/ontology/git-lex/`), and are marked `git-lex:foldered
+  `https://subtexture.org/ontology/git-lex/`), and are marked `git-lex:foldered
   true` when documents of the class live in a folder.
 - **A Query class**, under both `git-lex:Query` and `git-lex:Thing` (see
   [Stored queries in a kit](#stored-queries-in-a-kit)).
@@ -204,7 +204,7 @@ copia.Query.kitManaged: true
 > do not edit it. To change it, copy it to a new name of your own.
 
 ```sparql
-PREFIX pan: <https://repolex.ai/ontology/pan/>
+PREFIX pan: <https://subtexture.org/ontology/pan/>
 SELECT ?p ?o WHERE { ?image ?p ?o }
 ```
 ````

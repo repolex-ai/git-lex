@@ -168,7 +168,7 @@ pub fn set_owner(root: &Path, host: &Path, now: u64) -> Result<OwnerSet, String>
 /// [`Entry::address`] or [`address_of`] which of the two applies; do not
 /// build an address from a first commit by hand.
 pub fn agent_iri(id: &str) -> String {
-    format!("https://repolex.ai/soul/Soul/{id}")
+    format!("https://subtexture.org/soul/Soul/{id}")
 }
 
 /// The address the list gives the agent with this first commit: its current
@@ -197,7 +197,7 @@ pub fn valid_username(name: &str) -> bool {
 }
 
 /// A store's name, the second part of its address
-/// (`https://repolex.ai/{squad}/{store}/`). An agent's username is one; so
+/// (`https://subtexture.org/{squad}/{store}/`). An agent's username is one; so
 /// is the folder name of a plain repository, which is why dashes are let
 /// through here and the reserved words are not looked at: under a squad a
 /// store collides with nothing. Lowercase, so one store has one spelling,
@@ -337,7 +337,7 @@ impl Entry {
     /// has one (per goodlux), by first commit until then.
     ///
     /// With a squad as well it is the address the agent's own store gives
-    /// its Soul: `https://repolex.ai/{squad}/{username}/soul/Soul/{username}`.
+    /// its Soul: `https://subtexture.org/{squad}/{username}/soul/Soul/{username}`.
     pub fn address(&self) -> String {
         match (&self.squad, &self.username) {
             (Some(squad), Some(user)) => format!("{}{squad}/{user}/soul/Soul/{user}", crate::PLATFORM_ROOT),
@@ -1624,7 +1624,7 @@ mod tests {
 
         std::fs::write(repo.join("SOUL.md"), "---\nsoul.Soul.username: \"w4r3z\"\n---\n").unwrap();
         assert_eq!(adopt_username(&repo, &host, NOW + 2).unwrap().as_deref(), Some("w4r3z"));
-        let new = "https://repolex.ai/soul/Soul/w4r3z";
+        let new = "https://subtexture.org/soul/Soul/w4r3z";
         let key = sub_of(&host);
         assert_eq!((key["sub"].as_str(), key["username"].as_str(), key["kid"].as_str()), (Some(new), Some("w4r3z"), Some(genesis.as_str())));
         assert_eq!(load_owner(&host).unwrap().unwrap().owner, new);
@@ -1645,7 +1645,7 @@ mod tests {
         // With the squad its store belongs to, the address is the one that
         // store gives its own Soul.
         let both = Entry { squad: Some("7r1pl3f0rc3".into()), ..HostList::load(&host).unwrap().agents[0].clone() };
-        assert_eq!(both.address(), "https://repolex.ai/7r1pl3f0rc3/w4r3z/soul/Soul/w4r3z");
+        assert_eq!(both.address(), "https://subtexture.org/7r1pl3f0rc3/w4r3z/soul/Soul/w4r3z");
 
         // The list's word is final: a different name in SOUL.md changes nothing.
         std::fs::write(repo.join("SOUL.md"), "---\nsoul.Soul.username: warez\n---\n").unwrap();
