@@ -26,8 +26,8 @@ syncing must not put a fresh name on stale content). Layout:
 # genesis_sha: 0a1b2c3d
 # soul: Alice
 # repo: mysquad/alice
-@base <https://repolex.ai/>
-@prefix soul: <https://repolex.ai/ontology/soul/>
+@base <https://subtexture.org/>
+@prefix soul: <https://subtexture.org/ontology/soul/>
 
 ?s	?p	?o
 <soul/Note/first-note>	git-lex:title	"First note"

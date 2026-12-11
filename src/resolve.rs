@@ -111,7 +111,7 @@ pub fn resolve_frontmatter_value(raw: &str) -> ResolveResult {
     // own kit base. Without this rule the brackets would be percent-encoded
     // into the identifier and the result placed under the document's kit, so
     // `<copia/Texture/deep-water>` in a soul Note would land at
-    // `https://repolex.ai/soul/%3Ccopia/Texture/deep-water%3E` — silently, and
+    // `https://subtexture.org/soul/%3Ccopia/Texture/deep-water%3E` — silently, and
     // as a WRONG join rather than no join, which is the worse failure.
     //
     // The predicate side follows the same principle (#104): the document's
@@ -315,7 +315,7 @@ mod tests {
     /// This is the canonical form for machine-generated references.
     #[test]
     fn full_https_iri_passes_through() {
-        let iri = "https://repolex.ai/some/agent/foo";
+        let iri = "https://subtexture.org/some/agent/foo";
         let result = resolve_frontmatter_value(iri);
         assert_eq!(result, ResolveResult::Iri(format!("<{}>", iri)));
     }
@@ -333,7 +333,7 @@ mod tests {
     /// colons would mangle a machine-generated IRI such as the one below.
     #[test]
     fn full_iri_preserves_special_characters() {
-        let iri = "https://repolex.ai/git-lex/goodlux/claude-export/Conversation/4f10a178-c0a4-41c6-b397-655d222d6202";
+        let iri = "https://subtexture.org/git-lex/goodlux/claude-export/Conversation/4f10a178-c0a4-41c6-b397-655d222d6202";
         let result = resolve_frontmatter_value(iri);
         assert_eq!(result, ResolveResult::Iri(format!("<{}>", iri)));
     }
@@ -474,7 +474,7 @@ mod authored_identifier_tests {
     #[test]
     fn brackets_are_stripped_not_encoded() {
         let got = iri("<soul/Journal/day-7>");
-        assert_eq!(got, "<https://repolex.ai/soul/Journal/day-7>");
+        assert_eq!(got, "<https://subtexture.org/soul/Journal/day-7>");
         assert!(!got.contains("%3C") && !got.contains("%3E"), "{got}");
     }
 
@@ -485,11 +485,11 @@ mod authored_identifier_tests {
     fn the_namespace_comes_from_the_value_not_the_document() {
         assert_eq!(
             iri("<copia/Texture/deep-water>"),
-            "<https://repolex.ai/copia/Texture/deep-water>"
+            "<https://subtexture.org/copia/Texture/deep-water>"
         );
         assert_eq!(
             iri("<git-lex/File/Soul/Journal/day-1.md>"),
-            "<https://repolex.ai/git-lex/File/Soul/Journal/day-1.md>"
+            "<https://subtexture.org/git-lex/File/Soul/Journal/day-1.md>"
         );
     }
 
@@ -500,7 +500,7 @@ mod authored_identifier_tests {
     #[test]
     fn a_resolved_id_equals_the_thing_subject_it_names() {
         // What derive_file_subjects builds for a soul-kit repo: base + Class + id.
-        let subject = "https://repolex.ai/soul/Note/thing-plane-first-flight";
+        let subject = "https://subtexture.org/soul/Note/thing-plane-first-flight";
         assert_eq!(iri("<soul/Note/thing-plane-first-flight>"), format!("<{subject}>"));
     }
 
@@ -547,17 +547,17 @@ mod authored_identifier_tests {
     fn thing_reference_accepts_only_the_identifier_form() {
         assert_eq!(
             resolve_thing_reference("<soul/Journal/day-7>").unwrap(),
-            "<https://repolex.ai/soul/Journal/day-7>"
+            "<https://subtexture.org/soul/Journal/day-7>"
         );
         assert_eq!(
             resolve_thing_reference("  <copia/Place/ocean park>  ").unwrap(),
-            "<https://repolex.ai/copia/Place/ocean%20park>"
+            "<https://subtexture.org/copia/Place/ocean%20park>"
         );
         for bad in [
             "soul/Journal/day-7",
             "Soul/Note/x.md",
             "https://example.com/x",
-            "<https://repolex.ai/soul/Note/x>",
+            "<https://subtexture.org/soul/Note/x>",
             "<day-7>",
             "<>",
             "day-7",

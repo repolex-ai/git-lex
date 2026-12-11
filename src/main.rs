@@ -285,7 +285,7 @@ enum Commands {
     /// Check a kit's folder before it is released, and say what would go wrong
     ///
     /// Reads only. Checks that the ontology is at ontology/<kit>/<kit>.ttl and
-    /// only there, parses, and uses https://repolex.ai/ontology/<kit>/; that
+    /// only there, parses, and uses https://subtexture.org/ontology/<kit>/; that
     /// every document the kit ships uses a class its ontology declares, is
     /// named <kit>-kit-<name>.md and says kitManaged: true; that every Query
     /// names its service; and that every stored-query id the kit mentions is

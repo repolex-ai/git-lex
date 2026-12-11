@@ -42,7 +42,7 @@ git lex query '<soul/Query/soul-kit-recent>'
 ```
 
 `--org` and `--store` name the store (its address is
-`https://repolex.ai/<org>/<store>/`); leave them off and `init` asks, or pass
+`https://subtexture.org/<org>/<store>/`); leave them off and `init` asks, or pass
 `--yes` to take the suggested answers. `git lex status` says what is set up
 and exits 1, with one line saying what to do, when something is wrong.
 

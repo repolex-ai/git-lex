@@ -742,7 +742,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
             ),
             None => println!(
                 "SOUL.md has no soul.Soul.username line, so this soul keeps its old address \
-                 (https://repolex.ai/soul/Soul/<first commit>) and its store stays under https://repolex.ai/. \
+                 (https://subtexture.org/soul/Soul/<first commit>) and its store stays under https://subtexture.org/. \
                  The name is permanent once taken, so it is the soul's human who says what it is. \
                  Then add `soul.Soul.username: \"<name>\"` to SOUL.md's frontmatter and run `git lex kit-update` again."
             ),

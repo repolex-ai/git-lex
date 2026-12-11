@@ -41,7 +41,7 @@ chronicles (an RDF 1.2 triple term), and its commit:
 <event> gl:assertedIn <.../git2/Commit/sha> .   # or gl:retractedIn
 ```
 
-(`git-lex:` is auto-injected as `https://repolex.ai/ontology/git-lex/`, so you can write `git-lex:SpoEvent` and `git-lex:assertedIn` without declaring anything. If you prefer `gl:`, declare `PREFIX gl: <https://repolex.ai/ontology/git-lex/>` in your query.)
+(`git-lex:` is auto-injected as `https://subtexture.org/ontology/git-lex/`, so you can write `git-lex:SpoEvent` and `git-lex:assertedIn` without declaring anything. If you prefer `gl:`, declare `PREFIX gl: <https://subtexture.org/ontology/git-lex/>` in your query.)
 
 **Assertion and retraction are separate reified nodes** — one event carries
 `git-lex:assertedIn`, a different event carries `git-lex:retractedIn`. To query lifespans, join on the *reified triple*, not on the event:

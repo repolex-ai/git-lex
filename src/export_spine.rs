@@ -7,7 +7,7 @@
 //!   # genesis_sha: 0a1b2c3d          ← identity header: which soul this IS
 //!   # soul: Example                     (repo.yml agent_name)
 //!   # repo: example-org/example         (org/repo, from the root path)
-//!   @base <https://repolex.ai/>
+//!   @base <https://subtexture.org/>
 //!   @prefix soul: <...>              ← only the prefixes actually used
 //!
 //!   ?s	?p	?o                        ← SPARQL 1.1 TSV header row
@@ -403,15 +403,15 @@ mod tests {
         let quad = |g: NamedNode, s: &str, o: &str| {
             Quad::new(
                 NamedNode::new(s).unwrap(),
-                NamedNode::new("https://repolex.ai/ontology/soul/title").unwrap(),
+                NamedNode::new("https://subtexture.org/ontology/soul/title").unwrap(),
                 Literal::new_simple_literal(o),
                 g,
             )
         };
-        store.insert(&quad(mk("now"), "https://repolex.ai/soul/Note/a", "A")).unwrap();
-        store.insert(&quad(mk("now"), "https://repolex.ai/soul/Note/b", "tab\there")).unwrap();
-        store.insert(&quad(mk("repo-ontology"), "https://repolex.ai/soul/Note/c", "C")).unwrap();
-        store.insert(&quad(mk("commits"), "https://repolex.ai/soul/Note/plumbing", "X")).unwrap();
+        store.insert(&quad(mk("now"), "https://subtexture.org/soul/Note/a", "A")).unwrap();
+        store.insert(&quad(mk("now"), "https://subtexture.org/soul/Note/b", "tab\there")).unwrap();
+        store.insert(&quad(mk("repo-ontology"), "https://subtexture.org/soul/Note/c", "C")).unwrap();
+        store.insert(&quad(mk("commits"), "https://subtexture.org/soul/Note/plumbing", "X")).unwrap();
 
         let dir = std::env::temp_dir().join(format!("glx-spine-tsv-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();

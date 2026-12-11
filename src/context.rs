@@ -30,7 +30,7 @@ const OLD_CONTEXT_FILE: &str = ".lex/CONTEXT.md";
 const MANUAL: &str = include_str!("agent_manual.md");
 
 const XSD: &str = "http://www.w3.org/2001/XMLSchema#";
-const THING: &str = "https://repolex.ai/ontology/git-lex/Thing";
+const THING: &str = "https://subtexture.org/ontology/git-lex/Thing";
 
 // ─── model ───────────────────────────────────────────────────
 
@@ -125,7 +125,7 @@ const PREFIXES: &str = "PREFIX sh: <http://www.w3.org/ns/shacl#>
 PREFIX rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#>
 PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
 PREFIX owl: <http://www.w3.org/2002/07/owl#>
-PREFIX gl: <https://repolex.ai/ontology/git-lex/>
+PREFIX gl: <https://subtexture.org/ontology/git-lex/>
 ";
 
 fn build_model(root: &Path) -> Model {
@@ -551,7 +551,7 @@ pub fn print_skill() {
 mod tests {
     use super::*;
 
-    const BASE_TTL: &str = r#"@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+    const BASE_TTL: &str = r#"@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -562,8 +562,8 @@ git-lex:foldered a owl:AnnotationProperty .
 "#;
 
     fn kit_ttl(short: &str) -> String {
-        format!(r#"@prefix {short}: <https://repolex.ai/ontology/{short}/> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+        format!(r#"@prefix {short}: <https://subtexture.org/ontology/{short}/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -580,8 +580,8 @@ git-lex:foldered a owl:AnnotationProperty .
         let entry_props = format!(r#"    sh:property [ sh:path {short}:about ; sh:nodeKind sh:IRI ; rdfs:comment "What it is about." ] ;
     sh:property [ sh:path {short}:day ; sh:datatype xsd:integer ; sh:minCount 1 ; rdfs:comment "The day number. Starts at 1." ] ;
     sh:property [ sh:path git-lex:title ; rdfs:comment "One short name." ] "#);
-        format!(r#"@prefix {short}: <https://repolex.ai/ontology/{short}/> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+        format!(r#"@prefix {short}: <https://subtexture.org/ontology/{short}/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix sh: <http://www.w3.org/ns/shacl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -668,21 +668,21 @@ git-lex:foldered a owl:AnnotationProperty .
         let guide = text.split("## Querying: what is in the graph").nth(1).unwrap().split("## The ontology").next().unwrap();
         // Examples use the repo's OWN kit's first foldered class, by derived addresses.
         assert!(guide.contains("?d a alpha:Entry ."), "{guide}");
-        assert!(guide.contains("<https://repolex.ai/alpha/Entry/my-id>"), "{guide}");
-        assert!(guide.contains("<https://repolex.ai/git-lex/File/Basealpha/Entry/my-id.md>"), "{guide}");
+        assert!(guide.contains("<https://subtexture.org/alpha/Entry/my-id>"), "{guide}");
+        assert!(guide.contains("<https://subtexture.org/git-lex/File/Basealpha/Entry/my-id.md>"), "{guide}");
         assert!(!guide.contains("beta:") && !guide.contains("soul:"), "{guide}");
         // No example may type a document as git-lex:Thing: nothing is inferred.
         assert!(!text.contains("?doc a git-lex:Thing") && !text.contains("?d a git-lex:Thing ;"), "{text}");
         // A prefix the file writes is listed, wherever it is written: md: and
         // git2: only in the guide, beta: only in the ontology.
-        assert!(text.contains("PREFIX md: <https://repolex.ai/ontology/git-lex/md/>"), "{text}");
+        assert!(text.contains("PREFIX md: <https://subtexture.org/ontology/git-lex/md/>"), "{text}");
         assert!(text.contains("PREFIX git2: ") && text.contains("PREFIX beta: ") && text.contains("PREFIX xsd: "), "{text}");
         // One nothing writes is not.
         for unused in ["owl", "rdf", "rdfs", "fm", "git"] {
             assert!(!text.contains(&format!("PREFIX {unused}: ")), "unused prefix {unused} listed:\n{text}");
         }
         // Root files, files that are not documents, templates.
-        assert!(guide.contains("`https://repolex.ai/git-lex/File/README.md`"), "{guide}");
+        assert!(guide.contains("`https://subtexture.org/git-lex/File/README.md`"), "{guide}");
         assert!(guide.contains("comes back blank") && guide.contains("`__<Class>.md`"), "{guide}");
         assert!(text.contains("\n\n## The ontology of this repo"), "{text}");
         let _ = fs::remove_dir_all(&root);

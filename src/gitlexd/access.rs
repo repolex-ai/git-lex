@@ -162,9 +162,9 @@ mod tests {
             store: "ann".into(),
             genesis: "a".repeat(40),
             graphs: vec![GraphDescriptor {
-                graph: "https://repolex.ai/sq/ann/git-lex/NamedGraph/now".into(),
+                graph: "https://subtexture.org/sq/ann/git-lex/NamedGraph/now".into(),
                 kind: Some("now".into()),
-                owner: Some("https://repolex.ai/sq/ann/soul/Soul/ann".into()),
+                owner: Some("https://subtexture.org/sq/ann/soul/Soul/ann".into()),
                 visibility,
                 readable_by: readable_by.iter().map(|s| s.to_string()).collect(),
             }],

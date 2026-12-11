@@ -162,7 +162,7 @@ fn strip_managed_header(content: &str) -> &str {
 // ---------------------------------------------------------------------
 
 /// Graph-container names: soul-independent ABSOLUTE IRIs, identical across
-/// every soul's store — `GRAPH <https://repolex.ai/git-lex/NamedGraph/now>` is the same
+/// every soul's store — `GRAPH <https://subtexture.org/git-lex/NamedGraph/now>` is the same
 /// query everywhere. (A literally-bare name like `now` is not a legal IRI:
 /// oxigraph rejects it at the model level and SPARQL won't parse `<now>`.
 /// Absolute-and-identical is the standard shape that delivers the
@@ -183,8 +183,8 @@ pub fn store_root() -> &'static str {
 }
 
 /// The a-box (instance) base for soul-repo subjects. Subtexture-wide shape
-/// (per goodlux): `https://repolex.ai/<application>/<Class>/<instanceId>` —
-/// no base word; vocabulary stays under `https://repolex.ai/ontology/...`.
+/// (per goodlux): `https://subtexture.org/<application>/<Class>/<instanceId>` —
+/// no base word; vocabulary stays under `https://subtexture.org/ontology/...`.
 /// Process-cached a-box base + scaffold-folder prefix, derived once from
 /// repo.yml via `crate::resource_base_at` (kit short name, else repo
 /// name; NEVER hardcoded, per goodlux). The scaffold strip applies to any
@@ -227,7 +227,7 @@ pub fn file_base() -> &'static str {
 /// THE one base every instance address resolves against.
 ///
 /// Not a new hardcode — it is the part `GRAPH_BASE`, `FILE_BASE` and the
-/// per-repo derived base (`https://repolex.ai/<ns>`) already share, named once
+/// per-repo derived base (`https://subtexture.org/<ns>`) already share, named once
 /// instead of spelled four times.
 ///
 /// This is what the authored identifier form `<soul/Journal/day-7>` resolves
@@ -236,17 +236,17 @@ pub fn file_base() -> &'static str {
 /// document's own kit base, or a copia Texture referenced from a soul Note
 /// lands under soul and joins to nothing.
 #[deprecated(note = "use store_root(): the root now carries the squad and store name")]
-pub const RESOURCE_ROOT: &str = "https://repolex.ai/";
+pub const RESOURCE_ROOT: &str = "https://subtexture.org/";
 
 /// git-lex's own working queries are written with its graph and instance
-/// names at the platform root (`https://repolex.ai/git-lex/...`). This moves
+/// names at the platform root (`https://subtexture.org/git-lex/...`). This moves
 /// those names under this store's root. Ontology names are not touched.
 pub fn scoped(text: &str) -> std::borrow::Cow<'_, str> {
     let root = store_root();
     if root == crate::PLATFORM_ROOT {
         return std::borrow::Cow::Borrowed(text);
     }
-    std::borrow::Cow::Owned(text.replace("https://repolex.ai/git-lex/", &format!("{root}git-lex/")))
+    std::borrow::Cow::Owned(text.replace("https://subtexture.org/git-lex/", &format!("{root}git-lex/")))
 }
 
 /// A File node's IRI from its (already uri-encoded) repo-relative path.
@@ -254,7 +254,7 @@ pub fn file_iri(encoded_path: &str) -> String {
     format!("{}{encoded_path}", file_base())
 }
 
-/// Mint a graph name: `https://repolex.ai/git-lex/NamedGraph/<name>`.
+/// Mint a graph name: `https://subtexture.org/git-lex/NamedGraph/<name>`.
 /// Graphs are instances of `git-lex:NamedGraph` (⊑ sd:NamedGraph) under
 /// the universal instance law — the git-lex application's NamedGraph
 /// objects. The ontology graph's instance name is `repo-ontology`, not
@@ -266,7 +266,7 @@ pub fn graph_uri(name: &str) -> String {
 /// Mint an instance-subject IRI under the soul a-box base.
 ///
 /// - Empty path = the Self node: the namespace root itself
-///   (`https://repolex.ai/soul`). Soul identity (genesis SHA) is a
+///   (`https://subtexture.org/soul`). Soul identity (genesis SHA) is a
 ///   FACT about the Self node, never part of any IRI.
 /// - A tracked path under the `Soul/` scaffold root maps onto the namespace
 ///   root (`Soul/Memory/foo.md` → `…/soul/Memory/foo.md`) — the

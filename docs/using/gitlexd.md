@@ -144,7 +144,7 @@ Sharing is declared in the store's own `.lex/repo.yml`:
 ```yaml
 visibility: shared        # private (the default), shared or public
 readable_by:
-  - https://repolex.ai/mysquad
+  - https://subtexture.org/mysquad
 ```
 
 `GET /git-lex/stores` lists every named store to any caller, token or not:

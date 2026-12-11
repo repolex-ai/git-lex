@@ -919,7 +919,7 @@ mod closing_message_tests {
             kit: if is_soul { "soul".into() } else { "base".into() },
             kits: vec!["base".into()],
             is_soul,
-            address: "https://repolex.ai/local/notes/".into(),
+            address: "https://subtexture.org/local/notes/".into(),
         }
     }
 
@@ -927,7 +927,7 @@ mod closing_message_tests {
     fn names_the_store_and_the_first_commands() {
         let text = closing_message(&report(true));
         assert!(text.starts_with("This folder is now the store local/notes.\n"), "{text}");
-        assert!(text.contains("  Address: https://repolex.ai/local/notes/\n"), "{text}");
+        assert!(text.contains("  Address: https://subtexture.org/local/notes/\n"), "{text}");
         assert!(text.contains("Next: git lex create note first-note\n"), "{text}");
         assert!(text.ends_with("git lex status        (checks the setup at any time)"), "{text}");
     }

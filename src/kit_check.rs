@@ -4,7 +4,7 @@
 //!
 //! The checks are the shape every kit follows (docs/kit-development/
 //! kit-authoring.md): the ontology at `ontology/<kit>/<kit>.ttl` and only
-//! there, parsing, under `https://repolex.ai/ontology/<kit>/`; every document
+//! there, parsing, under `https://subtexture.org/ontology/<kit>/`; every document
 //! the kit ships naming a class its ontology declares; every kit-delivered
 //! document named `<kit>-kit-...` and marked `kitManaged: true`; every Query
 //! naming its `service`; and every stored-query id the kit's text mentions
@@ -75,7 +75,7 @@ pub(crate) fn check_kit(dir: &Path) -> Vec<String> {
         }
     }
     let mut classes: BTreeSet<String> = BTreeSet::new();
-    let namespace = format!("https://repolex.ai/ontology/{short}/");
+    let namespace = format!("https://subtexture.org/ontology/{short}/");
     if ttl.is_file() {
         let text = std::fs::read_to_string(&ttl).unwrap_or_default();
         // Classes are read under the namespace the ontology really declares,
@@ -240,7 +240,7 @@ mod tests {
         std::fs::write(dir.join("stray.ttl"), "").unwrap();
         std::fs::write(
             dir.join("ontology/zz/zz.ttl"),
-            "@prefix zz: <https://repolex.ai/ontology/kit/zz/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nzz:Query a owl:Class .\nzz:Skill a owl:Class .\n",
+            "@prefix zz: <https://subtexture.org/ontology/kit/zz/> .\n@prefix owl: <http://www.w3.org/2002/07/owl#> .\nzz:Query a owl:Class .\nzz:Skill a owl:Class .\n",
         )
         .unwrap();
         let q = "---\nzz.Query.id: <zz/Query/zz-kit-good>\nzz.Query.kitManaged: true\n---\n```sparql\nASK {}\n```\n";
@@ -251,7 +251,7 @@ mod tests {
         let got = check_kit(&dir).join("\n");
         for expected in [
             "stray.ttl sits at the top of the kit",
-            "prefix is <https://repolex.ai/ontology/kit/zz/>",
+            "prefix is <https://subtexture.org/ontology/kit/zz/>",
             "zz-kit-good.md names no service",
             "plain-name.md: a document the kit delivers is named zz-kit-<name>.md",
             "plain-name.md does not say zz.<Class>.kitManaged: true",

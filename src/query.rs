@@ -449,14 +449,14 @@ mod w3c_table_tests {
 
     #[test]
     fn every_term_kind_renders_as_direct_prints_it() {
-        let iri = serde_json::json!({"type": "uri", "value": "https://repolex.ai/soul/Journal/day-1"});
+        let iri = serde_json::json!({"type": "uri", "value": "https://subtexture.org/soul/Journal/day-1"});
         let lit = serde_json::json!({"type": "literal", "value": "hello", "datatype": "http://www.w3.org/2001/XMLSchema#string"});
         let bn = serde_json::json!({"type": "bnode", "value": "b0"});
         let tt = serde_json::json!({"type": "triple", "value": {"subject": iri, "predicate": {"type": "uri", "value": "p"}, "object": lit}});
-        assert_eq!(w3c_term_text(&iri), "https://repolex.ai/soul/Journal/day-1");
+        assert_eq!(w3c_term_text(&iri), "https://subtexture.org/soul/Journal/day-1");
         assert_eq!(w3c_term_text(&lit), "hello");
         assert_eq!(w3c_term_text(&bn), "_:b0");
-        assert_eq!(w3c_term_text(&tt), "<< https://repolex.ai/soul/Journal/day-1 p hello >>");
+        assert_eq!(w3c_term_text(&tt), "<< https://subtexture.org/soul/Journal/day-1 p hello >>");
     }
 }
 

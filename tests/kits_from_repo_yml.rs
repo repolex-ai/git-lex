@@ -12,7 +12,7 @@ use std::process::Command;
 const GIT_LEX_TTL: &str = r#"
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 git-lex:Thing a owl:Class .
 git-lex:id a owl:ObjectProperty ; rdfs:domain git-lex:Thing ; rdfs:range git-lex:Thing .
 "#;
@@ -21,8 +21,8 @@ const T_TTL: &str = r#"
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
-@prefix t: <https://repolex.ai/ontology/t/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
+@prefix t: <https://subtexture.org/ontology/t/> .
 t:Journal a owl:Class ; rdfs:subClassOf git-lex:Thing .
 t:title a owl:DatatypeProperty ; rdfs:domain t:Journal ; rdfs:range xsd:string .
 "#;
@@ -30,15 +30,15 @@ t:title a owl:DatatypeProperty ; rdfs:domain t:Journal ; rdfs:range xsd:string .
 const GHOST_TTL: &str = r#"
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
-@prefix ghost: <https://repolex.ai/ontology/ghost/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
+@prefix ghost: <https://subtexture.org/ontology/ghost/> .
 ghost:Spook a owl:Class ; rdfs:subClassOf git-lex:Thing .
 ghost:id a owl:ObjectProperty ; rdfs:domain git-lex:Thing ; rdfs:range git-lex:Thing .
 "#;
 
 const GHOST_SHAPES: &str = r#"
 @prefix sh: <http://www.w3.org/ns/shacl#> .
-@prefix ghost: <https://repolex.ai/ontology/ghost/> .
+@prefix ghost: <https://subtexture.org/ontology/ghost/> .
 ghost:SpookShape a sh:NodeShape ; sh:targetClass ghost:Spook .
 "#;
 
@@ -117,7 +117,7 @@ fn a_leftover_ontology_folder_has_no_effect() {
     assert!(listing.contains("t:Journal"), "{listing}");
     assert!(!listing.contains("Spook"), "an uninstalled kit's shapes were listed: {listing}");
 
-    let id_pred = git_lex(&root, &["direct", "SELECT ?p WHERE { ?s ?p <https://repolex.ai/t/Journal/x> }"]);
+    let id_pred = git_lex(&root, &["direct", "SELECT ?p WHERE { ?s ?p <https://subtexture.org/t/Journal/x> }"]);
     assert!(id_pred.contains("ontology/git-lex/id"), "{id_pred}");
     assert!(!id_pred.contains("ontology/ghost/id"), "`t.Journal.id` was captured: {id_pred}");
 

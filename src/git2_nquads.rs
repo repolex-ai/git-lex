@@ -6,8 +6,8 @@
 //! Every IRI is DERIVED from repo data under the universal law
 //! (instance IRI = t-box IRI minus `ontology/`):
 //!
-//!   class    https://repolex.ai/ontology/git-lex/git2/Commit
-//!   instance https://repolex.ai/git-lex/git2/Commit/<sha>
+//!   class    https://subtexture.org/ontology/git-lex/git2/Commit
+//!   instance https://subtexture.org/git-lex/git2/Commit/<sha>
 //!
 //! The repository is read through the library, not by running `git` and
 //! parsing porcelain text — no subprocess, no PATH/locale dependence, no
@@ -47,8 +47,8 @@ pub fn git2_uri(path: &str) -> String {
     format!("{}git-lex/git2/{path}", crate::git::store_root())
 }
 
-const GIT2_NS: &str = "https://repolex.ai/ontology/git-lex/git2/";
-const GITLEX_NS: &str = "https://repolex.ai/ontology/git-lex/";
+const GIT2_NS: &str = "https://subtexture.org/ontology/git-lex/git2/";
+const GITLEX_NS: &str = "https://subtexture.org/ontology/git-lex/";
 const RDF_TYPE: &str = "<http://www.w3.org/1999/02/22-rdf-syntax-ns#type>";
 const XSD_DATETIME: &str = "http://www.w3.org/2001/XMLSchema#dateTime";
 const XSD_INTEGER: &str = "http://www.w3.org/2001/XMLSchema#integer";

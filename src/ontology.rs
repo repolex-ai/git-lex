@@ -68,7 +68,7 @@ struct ShapeProp {
     /// Not the same as `{kit namespace}{name}` once inheritance exists (#104):
     /// an inherited property keeps its declaring namespace, so
     /// `soul.Note.title` has the local name `title` but the IRI
-    /// `https://repolex.ai/ontology/git-lex/title`. The emitter must write the
+    /// `https://subtexture.org/ontology/git-lex/title`. The emitter must write the
     /// declared IRI, not one glued together from the document's own kit.
     iri: String,
     /// True if `sh:nodeKind sh:IRI` — treat as reference/object property.
@@ -94,7 +94,7 @@ struct ParsedShape {
 struct ShapeFile {
     /// Local prefix name (e.g. `soul`).
     prefix_name: String,
-    /// Full namespace IRI (e.g. `https://repolex.ai/ontology/kit/soul/`).
+    /// Full namespace IRI (e.g. `https://subtexture.org/ontology/kit/soul/`).
     namespace: String,
     shapes: Vec<ParsedShape>,
 }
@@ -852,7 +852,7 @@ pub fn get_deprecated_properties_all_kits() -> HashMap<String, Option<String>> {
 /// Shorten a successor IRI (dcterms:isReplacedBy) for teaching output:
 /// the kit's own namespace → bare local name; another kit's app-tier
 /// namespace (the `conventional_kit_namespace` pattern,
-/// `https://repolex.ai/ontology/<kit>/<Name>`) → `kit:Name`; anything
+/// `https://subtexture.org/ontology/<kit>/<Name>`) → `kit:Name`; anything
 /// else stays a full IRI. A successor that moved kits (soul:Texture →
 /// copia:Texture) would print as a raw URL otherwise.
 fn shorten_successor(iri: &str, kit_ns: &str) -> String {
@@ -860,7 +860,7 @@ fn shorten_successor(iri: &str, kit_ns: &str) -> String {
         && !local.is_empty() {
             return local.to_string();
         }
-    if let Some(rest) = iri.strip_prefix("https://repolex.ai/ontology/") {
+    if let Some(rest) = iri.strip_prefix("https://subtexture.org/ontology/") {
         let parts: Vec<&str> = rest.split('/').collect();
         if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() {
             return format!("{}:{}", parts[0], parts[1]);
@@ -1093,7 +1093,7 @@ mod tests {
     #[test]
     fn parse_reference_ranges_pins_staged_copia_shapes() {
         let ttl = r#"
-@prefix copia: <https://repolex.ai/ontology/copia/> .
+@prefix copia: <https://subtexture.org/ontology/copia/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -1109,12 +1109,12 @@ copia:firstVisited a owl:DatatypeProperty ; rdfs:range xsd:date .
             pairs,
             vec![
                 (
-                    "https://repolex.ai/ontology/copia/lookBeingId".to_string(),
-                    "https://repolex.ai/ontology/copia/Being".to_string()
+                    "https://subtexture.org/ontology/copia/lookBeingId".to_string(),
+                    "https://subtexture.org/ontology/copia/Being".to_string()
                 ),
                 (
-                    "https://repolex.ai/ontology/copia/lookMomentId".to_string(),
-                    "https://repolex.ai/ontology/copia/Moment".to_string()
+                    "https://subtexture.org/ontology/copia/lookMomentId".to_string(),
+                    "https://subtexture.org/ontology/copia/Moment".to_string()
                 ),
             ]
         );
@@ -1126,7 +1126,7 @@ copia:firstVisited a owl:DatatypeProperty ; rdfs:range xsd:date .
     #[test]
     fn parse_reference_ranges_accepts_thing_range() {
         let ttl = r#"
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
@@ -1136,15 +1136,15 @@ git-lex:relatedToId a owl:ObjectProperty ; rdfs:range git-lex:Thing .
         assert_eq!(
             parse_reference_ranges(ttl, "git-lex"),
             vec![(
-                "https://repolex.ai/ontology/git-lex/relatedToId".to_string(),
-                "https://repolex.ai/ontology/git-lex/Thing".to_string()
+                "https://subtexture.org/ontology/git-lex/relatedToId".to_string(),
+                "https://subtexture.org/ontology/git-lex/Thing".to_string()
             )]
         );
     }
 
     const KIT_COPIA_SAMPLE: &str = r#"
-@prefix copia: <https://repolex.ai/ontology/kit/copia/> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+@prefix copia: <https://subtexture.org/ontology/kit/copia/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
@@ -1204,8 +1204,8 @@ copia:Depictable a owl:Class ;
         // (owl/rdfs prefixes declared — the Turtle parse rightly rejects
         // undeclared prefixes.)
         let ttl = r#"
-@prefix soul: <https://repolex.ai/ontology/kit/soul/> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+@prefix soul: <https://subtexture.org/ontology/kit/soul/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
@@ -1226,14 +1226,14 @@ soul:Memory a owl:Class ;
     fn alternative_path_head_is_the_written_iri() {
         let shapes = r#"
 @prefix sh:   <http://www.w3.org/ns/shacl#> .
-@prefix t:    <https://repolex.ai/ontology/t/> .
+@prefix t:    <https://subtexture.org/ontology/t/> .
 @prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 
 t:NodeShape a sh:NodeShape ;
     sh:targetClass t:Node ;
     sh:property [
-        sh:path [ sh:alternativePath ( <https://repolex.ai/ontology/p/id> t:id ) ] ;
+        sh:path [ sh:alternativePath ( <https://subtexture.org/ontology/p/id> t:id ) ] ;
         sh:nodeKind sh:IRI ;
         sh:minCount 1 ;
     ] ;
@@ -1245,9 +1245,9 @@ t:NodeShape a sh:NodeShape ;
         let node = parsed.shapes.iter().find(|s| s.class_name == "Node").expect("Node parsed");
         assert_eq!(node.props.len(), 2, "one property per shape block, not per spelling: {:?}", node.props);
         let id = node.props.iter().find(|p| p.name == "id").expect("id parsed");
-        assert_eq!(id.iri, "https://repolex.ai/ontology/p/id", "the head of the list is the written IRI");
+        assert_eq!(id.iri, "https://subtexture.org/ontology/p/id", "the head of the list is the written IRI");
         assert!(id.is_iri && id.required, "typing and required-ness survive the alternative path");
-        assert!(node.props.iter().any(|p| p.name == "plainName" && p.iri == "https://repolex.ai/ontology/t/plainName"));
+        assert!(node.props.iter().any(|p| p.name == "plainName" && p.iri == "https://subtexture.org/ontology/t/plainName"));
     }
 
     // ── domain-open properties (#82) ──
@@ -1259,7 +1259,7 @@ t:NodeShape a sh:NodeShape ;
     #[test]
     fn domain_open_parser_reads_the_declaration_not_the_shapes() {
         let ttl = r#"
-@prefix soul: <https://repolex.ai/ontology/soul/> .
+@prefix soul: <https://subtexture.org/ontology/soul/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
@@ -1289,7 +1289,7 @@ soul:noteId a owl:DatatypeProperty ;
         let related = parsed.get("relatedTo").expect("relatedTo is domain-open");
         assert!(related.is_object, "ObjectProperty must resolve as reference");
         assert_eq!(related.datatype, None);
-        assert_eq!(related.iri, "https://repolex.ai/ontology/soul/relatedTo");
+        assert_eq!(related.iri, "https://subtexture.org/ontology/soul/relatedTo");
         let date = parsed.get("openDate").expect("openDate is domain-open");
         assert!(!date.is_object);
         assert_eq!(date.datatype.as_deref(), Some("http://www.w3.org/2001/XMLSchema#date"));
@@ -1307,8 +1307,8 @@ soul:noteId a owl:DatatypeProperty ;
     /// quotes, a markdown link — because this parser is a real Turtle
     /// parse and must not care.
     const KIT_AUTHORING_SAMPLE: &str = r###"
-@prefix soul: <https://repolex.ai/ontology/soul/> .
-@prefix git-lex: <https://repolex.ai/ontology/git-lex/> .
+@prefix soul: <https://subtexture.org/ontology/soul/> .
+@prefix git-lex: <https://subtexture.org/ontology/git-lex/> .
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 

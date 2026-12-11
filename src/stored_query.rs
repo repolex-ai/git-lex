@@ -114,7 +114,7 @@ fn is_template(name: &str) -> bool {
 
 /// A stored query is named by its id, exactly as stored, angle brackets and
 /// all: `<soul/Query/soul-kit-recent>`. The store's full address
-/// (`<https://repolex.ai/some-squad/some-store/soul/Query/recent>`) is the same
+/// (`<https://subtexture.org/some-squad/some-store/soul/Query/recent>`) is the same
 /// id. Returns the kit's name and the document's name, or a sentence saying
 /// how to write it.
 pub fn parse_id(root: &Path, given: &str) -> Result<(String, String), String> {
@@ -317,7 +317,7 @@ mod tests {
         let text = "# newest first\nSELECT ?d ?date  # two columns\nWHERE { ?d git-lex:updatedDate ?date }\nORDER BY DESC(?date)\nLIMIT 5";
         let one = canonical_sparql(None, text).unwrap();
         assert!(!one.contains('\n') && !one.contains("newest") && !one.contains("two columns"), "{one}");
-        assert!(one.contains("<https://repolex.ai/ontology/git-lex/updatedDate>"), "{one}");
+        assert!(one.contains("<https://subtexture.org/ontology/git-lex/updatedDate>"), "{one}");
         assert!(one.contains("LIMIT 5"), "{one}");
         // It parses again with no prefix list at all.
         spargebra::SparqlParser::new().parse_query(&one).unwrap();
