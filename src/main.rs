@@ -54,7 +54,7 @@ enum Commands {
         /// following the git convention (`git init [<directory>]`).
         directory: Option<String>,
         /// The domain kit: a short name (`soul`) or `org/repo`. A short
-        /// name means `repolex-ai/git-lex-kit-<name>`. Defines valid
+        /// name means `subtexture-org/git-lex-kit-<name>`. Defines valid
         /// document types and ontology. The base kit is always installed;
         /// this adds a domain kit on top.
         #[arg(long)]
@@ -302,7 +302,7 @@ enum Commands {
     /// `optional_kits:` list and updated by `kit-update`.
     KitAdd {
         /// Kit spec: a short name (`copia`) or `org/repo`
-        /// (`repolex-ai/git-lex-kit-copia`).
+        /// (`subtexture-org/git-lex-kit-copia`).
         kit: String,
     },
     /// Remove an optional kit from this repo

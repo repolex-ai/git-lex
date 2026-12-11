@@ -9,7 +9,7 @@ This guide will walk you through installing `git-lex`, initializing a new reposi
 You can install `git-lex` using Cargo:
 
 ```bash
-cargo install --git https://github.com/repolex-ai/git-lex --locked
+cargo install --git https://github.com/subtexture-org/git-lex --locked
 ```
 
 Or from a local clone:

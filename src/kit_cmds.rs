@@ -488,7 +488,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     for spec in &kits_to_fetch {
         let (org, repo, _) = resolve_kit_spec(spec);
         let kit_dir = git_lex::layout::kit_dir(&root, &org, &repo);
-        let before = installed_kit_sha(&kit_dir);
+        let before = installed_kit_sha(&git_lex::existing_kit_dir(&root, &org, &repo));
         let remote = remote_kit_sha(spec);
         if let Some(at) = git_lex::split_kit_ref(spec).1 {
             // A kit held at a ref is never replaced by a guess: when the ref
@@ -500,7 +500,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
                     String::from("Nothing was changed."),
                 ].join("\n")));
             };
-            if before.as_deref() == Some(r.as_str()) {
+            if kit_dir.exists() && before.as_deref() == Some(r.as_str()) {
                 println!("Kit '{org}/{repo}' is at {at} ({}), as set. Not fetched again.", short_sha(r));
                 already_current += 1;
                 continue;
@@ -550,7 +550,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
         std::collections::BTreeMap::new();
     for spec in &kits_to_fetch {
         let (org, repo, _) = resolve_kit_spec(spec);
-        let kit_dir = lex_dir.join("kit").join(&org).join(&repo);
+        let kit_dir = git_lex::existing_kit_dir(&root, &org, &repo);
         let report = install_scaffold_files_from_skip_existing(&kit_dir);
         total_installed += report.installed;
         total_skipped += report.skipped;
@@ -567,10 +567,7 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
     // another kit ships has not been dropped.
     let kit_dirs: Vec<std::path::PathBuf> = all_installed_kits
         .iter()
-        .map(|spec| {
-            let (org, repo, _) = resolve_kit_spec(spec);
-            lex_dir.join("kit").join(org).join(repo)
-        })
+        .map(|spec| git_lex::kit_install_dir_for_spec(&root, spec))
         .collect();
     let dropped = git_lex::kit::remove_dropped_kit_files(&root, &kit_dirs);
     // A kit that renamed a file ships it under a new name in the same
@@ -776,12 +773,10 @@ pub(crate) fn cmd_kit_update(kit_arg: Option<String>, to: Option<String>) -> Out
 /// settings.json registrations get pruned by the substrate-setup pass
 /// (the file is gone → its registration reaps).
 fn reap_stale_hooks(root: &Path) {
-    let lex_dir = git_lex::layout::lex_dir(root);
     let mut kit_hook_names: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut reap_safe = true;
     for spec in git_lex::installed_kit_specs(root) {
-        let (org, repo, _) = resolve_kit_spec(&spec);
-        let kit_dir = lex_dir.join("kit").join(&org).join(&repo);
+        let kit_dir = git_lex::kit_install_dir_for_spec(root, &spec);
         if !kit_dir.exists() {
             eprintln!(
                 "  ⚠ Kit '{}' has no install dir ({}); skipping the hook reap this run \

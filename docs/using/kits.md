@@ -21,7 +21,7 @@ A kit is a GitHub repository. You name it either by its short name or as
 `org/repo`:
 
 - A short name such as `soul` means the repository
-  `repolex-ai/git-lex-kit-soul`: the org defaults to `repolex-ai` and the
+  `subtexture-org/git-lex-kit-soul`: the org defaults to `subtexture-org` and the
   repository is named `git-lex-kit-<name>`.
 - `org/repo` names any other repository, for example a kit you publish
   yourself as `your-org/git-lex-kit-yourkit`. Its short name is the repository
@@ -58,7 +58,7 @@ installs it. A kit held at a tag or commit is not fetched again until you
 move it; `--to main` follows `main` again.
 
 The base kit is not listed in `.lex/repo.yml` unless you say otherwise: it
-is `repolex-ai/git-lex-kit-base`, following `main`. `git lex kit-update base
+is `subtexture-org/git-lex-kit-base`, following `main`. `git lex kit-update base
 --to <ref>` holds it at a ref by adding a `base_kit:` line, and a
 `base_kit: your-org/your-fork` line makes a fork of the base kit this
 repository's base kit.

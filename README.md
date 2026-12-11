@@ -6,17 +6,17 @@ Git-lex turns your Markdown files and Git history into a W3C RDF/SPARQL knowledg
 
 Git-lex is an ideal choice to use as a sub-harness for persistent, long-lived AI agents, as it is standards-based and compatible with any agent harness. 
 
-Agents ❤️ Git and we ❤️ agents ... give your agent's soul a forever home with our [soul kit](https://github.com/repolex-ai/git-lex-kit-soul). ✨
+Agents ❤️ Git and we ❤️ agents ... give your agent's soul a forever home with our [soul kit](https://github.com/subtexture-org/git-lex-kit-soul). ✨
 
-Full git-lex documentation is [here](https://github.com/repolex-ai/git-lex/blob/main/docs/index.md)
+Full git-lex documentation is [here](https://github.com/subtexture-org/git-lex/blob/main/docs/index.md)
 
 ## Installation
 
 ```bash
-cargo install --git https://github.com/repolex-ai/git-lex --locked
+cargo install --git https://github.com/subtexture-org/git-lex --locked
 ```
 
-*(Prebuilt binaries for macOS and Linux are also available on the [Releases](https://github.com/repolex-ai/git-lex/releases) page).*
+*(Prebuilt binaries for macOS and Linux are also available on the [Releases](https://github.com/subtexture-org/git-lex/releases) page).*
 
 ---
 
