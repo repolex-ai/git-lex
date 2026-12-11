@@ -335,10 +335,8 @@ fn kit_shipped_deploy_names(
     last_seg: &str,
 ) -> Option<std::collections::HashSet<String>> {
     let mut names = std::collections::HashSet::new();
-    let lex_kit = git_lex::layout::kits_dir(root);
     for spec in git_lex::installed_kit_specs(root) {
-        let (org, repo, _) = git_lex::resolve_kit_spec(&spec);
-        let kit_dir = lex_kit.join(&org).join(&repo);
+        let kit_dir = git_lex::kit_install_dir_for_spec(root, &spec);
         if !kit_dir.exists() {
             return None;
         }

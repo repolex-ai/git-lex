@@ -4,7 +4,7 @@ version = "0.0.1"
 edition = "2024"
 description = "Git extensions for knowledge graphs"
 license = "Unlicense"
-repository = "https://github.com/repolex-ai/git-lex"
+repository = "https://github.com/subtexture-org/git-lex"
 
 [lib]
 name = "git_lex"
@@ -27,9 +27,9 @@ oxigraph = { version = "0.5.6", features = ["rdf-12"] }
 # The parser oxigraph itself uses; here to print a saved query back as one line.
 spargebra = { version = "0.4", features = ["sparql-12"] }
 # The stack's shared query preparation (m4xx): ontology rewriting and names.
-calamus = { git = "https://github.com/repolex-ai/calamus", tag = "v0.1.4", features = ["turtle"] }
+calamus = { git = "https://github.com/subtexture-org/calamus", tag = "v0.1.4", features = ["turtle"] }
 # The stack's shared check of who is asking and what they may read (tr1pl3x).
-tessera = { git = "https://github.com/repolex-ai/tessera", tag = "v0.1.3" }
+tessera = { git = "https://github.com/subtexture-org/tessera", tag = "v0.1.3" }
 git2 = { version = "0.20", default-features = false, features = ["vendored-openssl"] }
 serde_yaml = "0.9"
 toml = "0.9"

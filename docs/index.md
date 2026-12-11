@@ -2,7 +2,7 @@
 
 ```bash
 # Install git-lex
-cargo install --git https://github.com/repolex-ai/git-lex --locked
+cargo install --git https://github.com/subtexture-org/git-lex --locked
 
 # In an existing Git repo, or create a new one:
 mkdir my-graph && cd my-graph && git init

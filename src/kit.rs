@@ -356,7 +356,7 @@ pub fn kits_requiring(root: &std::path::Path, org: &str, repo: &str, short: &str
             if o == org && r == repo {
                 return false;
             }
-            let text = fs::read_to_string(crate::layout::kit_dir(root, &o, &r).join("kit.yml")).unwrap_or_default();
+            let text = fs::read_to_string(crate::existing_kit_dir(root, &o, &r).join("kit.yml")).unwrap_or_default();
             parse_kit_requires(&text).iter().any(|need| {
                 let need = crate::split_kit_ref(need).0;
                 need == short || need == format!("{org}/{repo}")
@@ -1726,6 +1726,12 @@ pub fn remove_kit_install_dir(kit_spec: &str) -> std::io::Result<()> {
     if kit_dir.exists() {
         fs::remove_dir_all(&kit_dir)?;
     }
+    if org == crate::KIT_GITHUB_ORG && repo.starts_with("git-lex-kit-") {
+        let legacy_dir = crate::layout::kit_dir(&root, crate::LEGACY_KIT_GITHUB_ORG, &repo);
+        if legacy_dir.exists() {
+            fs::remove_dir_all(&legacy_dir)?;
+        }
+    }
     Ok(())
 }
 
@@ -2136,10 +2142,10 @@ mod tests {
     #[test]
     fn install_spec_keeps_a_given_ref_and_a_listed_entry() {
         // Neither case asks the network.
-        assert_eq!(install_spec("copia@v0.2.0", None).ok().unwrap(), "repolex-ai/git-lex-kit-copia@v0.2.0");
-        assert_eq!(install_spec("copia@main", Some("repolex-ai/git-lex-kit-copia@v0.1.0")).ok().unwrap(), "repolex-ai/git-lex-kit-copia@main");
-        assert_eq!(install_spec("copia", Some("repolex-ai/git-lex-kit-copia@v0.1.0")).ok().unwrap(), "repolex-ai/git-lex-kit-copia@v0.1.0");
-        assert_eq!(install_spec("copia", Some("copia")).ok().unwrap(), "repolex-ai/git-lex-kit-copia");
+        assert_eq!(install_spec("copia@v0.2.0", None).ok().unwrap(), "subtexture-org/git-lex-kit-copia@v0.2.0");
+        assert_eq!(install_spec("copia@main", Some("repolex-ai/git-lex-kit-copia@v0.1.0")).ok().unwrap(), "subtexture-org/git-lex-kit-copia@main");
+        assert_eq!(install_spec("copia", Some("repolex-ai/git-lex-kit-copia@v0.1.0")).ok().unwrap(), "subtexture-org/git-lex-kit-copia@v0.1.0");
+        assert_eq!(install_spec("copia", Some("copia")).ok().unwrap(), "subtexture-org/git-lex-kit-copia");
     }
 
     #[test]

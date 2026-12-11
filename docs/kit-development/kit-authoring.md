@@ -9,7 +9,7 @@ and how to ship it.
 
 ## What a Kit Is
 
-A kit is a GitHub repo (e.g. `repolex-ai/git-lex-kit-soul`) that ships four
+A kit is a GitHub repo (e.g. `subtexture-org/git-lex-kit-soul`) that ships four
 kinds of things:
 
 | Layer      | Folder in the kit repo      | Installs to (agent repo)         | What it is |
@@ -46,7 +46,7 @@ pre-migration kits; see "The shape every kit follows" below.)
 The kit's **short name** comes from the repo name: `git-lex-kit-soul` → `soul`.
 Its SPARQL prefix and namespace come from the prefix declaration in its own
 TTL. A short name given on the command line (`git lex kit-add copia`) means
-the repo `repolex-ai/git-lex-kit-<name>`; a kit kept anywhere else is named
+the repo `subtexture-org/git-lex-kit-<name>`; a kit kept anywhere else is named
 as `org/repo`.
 
 A kit is installed from its GitHub repository: at its newest release (the

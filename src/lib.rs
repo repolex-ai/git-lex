@@ -28,7 +28,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-pub const KIT_GITHUB_ORG: &str = "repolex-ai";
+pub const KIT_GITHUB_ORG: &str = "subtexture-org";
+pub const LEGACY_KIT_GITHUB_ORG: &str = "repolex-ai";
 
 /// A command that could not finish: what to tell the person, and the exit
 /// status. Commands return this instead of exiting, so their error paths
@@ -1430,6 +1431,7 @@ mod base_kit_tests {
         std::fs::write(&yml, "name: x\nkit: repolex-ai/git-lex-kit-soul\n").unwrap();
         assert_eq!(base_kit_spec(&root), BASE_KIT);
         assert!(is_base_kit(&root, "base"));
+        assert!(is_base_kit(&root, "subtexture-org/git-lex-kit-base@v1.0.0"));
         assert!(is_base_kit(&root, "repolex-ai/git-lex-kit-base@v1.0.0"));
         assert!(!is_base_kit(&root, "soul"));
         assert_eq!(installed_kit_specs(&root)[0], BASE_KIT);
@@ -1467,7 +1469,7 @@ mod kit_name_tests {
 /// as a short name. A name once read is kept for the life of the process.
 fn declared_kit_name(org: &str, repo: &str) -> Option<String> {
     static NAMES: std::sync::Mutex<Vec<(PathBuf, String)>> = std::sync::Mutex::new(Vec::new());
-    let kit_yml = layout::kit_dir(&find_git_root()?, org, repo).join("kit.yml");
+    let kit_yml = existing_kit_dir(&find_git_root()?, org, repo).join("kit.yml");
     let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, name)) = names.iter().find(|(path, _)| *path == kit_yml) {
         return Some(name.clone());
@@ -1482,8 +1484,10 @@ fn declared_kit_name(org: &str, repo: &str) -> Option<String> {
 }
 
 /// Resolve a kit spec into (org, repo, short_name). Accepts either a short
-/// form (`soul`) which is sugar for `repolex-ai/git-lex-kit-{name}`, or a
-/// full `org/repo` form. A trailing `@ref` is not part of any of the three.
+/// form (`soul`) which is sugar for `subtexture-org/git-lex-kit-{name}`, or a
+/// full `org/repo` form. Legacy `repolex-ai/git-lex-kit-*` entries resolve to
+/// `subtexture-org` so existing `.lex/repo.yml` files continue working across
+/// the organization move. A trailing `@ref` is not part of any of the three.
 ///
 /// The short name of a kit given as `org/repo` is the `name:` in its
 /// kit.yml once the kit is installed in this repository, so a fork may
@@ -1492,7 +1496,12 @@ fn declared_kit_name(org: &str, repo: &str) -> Option<String> {
 /// repository name without its `git-lex-kit-` prefix.
 pub fn resolve_kit_spec(spec: &str) -> (String, String, String) {
     let (spec, _) = split_kit_ref(spec);
-    if let Some((org, repo)) = spec.split_once('/') {
+    if let Some((raw_org, repo)) = spec.split_once('/') {
+        let org = if raw_org == LEGACY_KIT_GITHUB_ORG && repo.starts_with("git-lex-kit-") {
+            KIT_GITHUB_ORG
+        } else {
+            raw_org
+        };
         let short = declared_kit_name(org, repo)
             .unwrap_or_else(|| repo.strip_prefix("git-lex-kit-").unwrap_or(repo).to_string());
         (org.to_string(), repo.to_string(), short)
@@ -1507,7 +1516,7 @@ pub fn resolve_kit_spec(spec: &str) -> (String, String, String) {
 
 /// The default base kit. Every git-lex repo has a base kit installed; this
 /// is the one it is unless `.lex/repo.yml` names another under `base_kit:`.
-pub const BASE_KIT: &str = "repolex-ai/git-lex-kit-base";
+pub const BASE_KIT: &str = "subtexture-org/git-lex-kit-base";
 
 /// The base kit of the repository at `root`, as written: `base_kit:` from
 /// `.lex/repo.yml` (a fork of the base kit, or the base kit held at a ref),
@@ -1634,11 +1643,26 @@ pub fn installed_shape_files(root: &std::path::Path) -> Vec<PathBuf> {
     installed_ontology_files(root).into_iter().filter(|p| is_shapes_ttl(p)).collect()
 }
 
+/// On-disk directory for an installed kit: returns `.lex/kit/{org}/{repo}/`
+/// when present (or as the default destination when neither exists), falling
+/// back to `.lex/kit/repolex-ai/{repo}/` for repositories that have not yet
+/// run `git lex kit-update` since the `subtexture-org` move.
+pub fn existing_kit_dir(root: &std::path::Path, org: &str, repo: &str) -> PathBuf {
+    let primary = crate::layout::kit_dir(root, org, repo);
+    if !primary.exists() && org == KIT_GITHUB_ORG && repo.starts_with("git-lex-kit-") {
+        let legacy = crate::layout::kit_dir(root, LEGACY_KIT_GITHUB_ORG, repo);
+        if legacy.exists() {
+            return legacy;
+        }
+    }
+    primary
+}
+
 /// Install dir for a given kit spec, relative to the repo root.
-/// `.lex/kit/{org}/{repo}/`.
+/// `.lex/kit/{org}/{repo}/` (with legacy `repolex-ai` on-disk fallback).
 pub fn kit_install_dir_for_spec(root: &std::path::Path, spec: &str) -> PathBuf {
     let (org, repo, _) = resolve_kit_spec(spec);
-    crate::layout::kit_dir(root, &org, &repo)
+    existing_kit_dir(root, &org, &repo)
 }
 
 /// THE canonical install path for a static kit's ontology TTL, relative to the

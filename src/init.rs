@@ -705,7 +705,7 @@ fn generate_readme_lex(
     let type_names: Vec<String> = kit_types.iter().map(|(n, _)| n.clone()).collect();
     let mut doc = String::new();
     doc.push_str(&format!("# git-lex — {} kit\n\n", kit_short));
-    doc.push_str("This repo is managed by [git-lex](https://github.com/repolex-ai/git-lex) — git extensions for knowledge graphs.\n\n");
+    doc.push_str("This repo is managed by [git-lex](https://github.com/subtexture-org/git-lex) — git extensions for knowledge graphs.\n\n");
 
     doc.push_str("## Quick Start\n\n");
     doc.push_str("```bash\n");
