@@ -1658,6 +1658,24 @@ pub fn existing_kit_dir(root: &std::path::Path, org: &str, repo: &str) -> PathBu
     primary
 }
 
+/// Remove the copy of a kit left under `.lex/kit/repolex-ai/` from before the
+/// `subtexture-org` move. Called once the kit is in its own folder, so the
+/// repository keeps one copy of each kit and nobody reads a stale one.
+pub fn remove_legacy_kit_dir(root: &std::path::Path, org: &str, repo: &str) -> std::io::Result<()> {
+    if org != KIT_GITHUB_ORG || !repo.starts_with("git-lex-kit-") {
+        return Ok(());
+    }
+    let legacy = crate::layout::kit_dir(root, LEGACY_KIT_GITHUB_ORG, repo);
+    if legacy.exists() {
+        std::fs::remove_dir_all(&legacy)?;
+        if let Some(org_dir) = legacy.parent() {
+            // Only when empty: a kit of another name may still be there.
+            let _ = std::fs::remove_dir(org_dir);
+        }
+    }
+    Ok(())
+}
+
 /// Install dir for a given kit spec, relative to the repo root.
 /// `.lex/kit/{org}/{repo}/` (with legacy `repolex-ai` on-disk fallback).
 pub fn kit_install_dir_for_spec(root: &std::path::Path, spec: &str) -> PathBuf {
@@ -2896,3 +2914,35 @@ pub const NOT_FOR_THE_WRITER: [&str; 6] =
 /// it reshaped files without changing what any document says, so it does
 /// not move a document's updatedDate.
 pub const MECHANICAL_TRAILER: &str = "Lex-Mechanical";
+
+#[cfg(test)]
+mod legacy_kit_dir_tests {
+    use super::*;
+
+    /// Once a kit is in its subtexture-org folder, its repolex-ai copy goes;
+    /// another kit's old copy and a kit outside the move stay.
+    #[test]
+    fn the_old_copy_of_a_moved_kit_is_removed() {
+        let root = std::env::temp_dir().join(format!("git-lex-legacy-kit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let old = |repo: &str| crate::layout::kit_dir(&root, LEGACY_KIT_GITHUB_ORG, repo);
+        for repo in ["git-lex-kit-soul", "git-lex-kit-copia", "other-repo"] {
+            std::fs::create_dir_all(old(repo)).unwrap();
+            std::fs::write(old(repo).join("kit.yml"), "name: x\n").unwrap();
+        }
+
+        remove_legacy_kit_dir(&root, KIT_GITHUB_ORG, "git-lex-kit-soul").unwrap();
+        assert!(!old("git-lex-kit-soul").exists());
+        assert!(old("git-lex-kit-copia").exists(), "another kit's copy stays");
+
+        remove_legacy_kit_dir(&root, "acme", "git-lex-kit-copia").unwrap();
+        assert!(old("git-lex-kit-copia").exists(), "a kit from another org is not the moved one");
+        remove_legacy_kit_dir(&root, KIT_GITHUB_ORG, "other-repo").unwrap();
+        assert!(old("other-repo").exists(), "only git-lex-kit-* repositories moved");
+
+        std::fs::remove_dir_all(old("other-repo")).unwrap();
+        remove_legacy_kit_dir(&root, KIT_GITHUB_ORG, "git-lex-kit-copia").unwrap();
+        assert!(!old("git-lex-kit-copia").parent().unwrap().exists(), "the emptied org folder goes too");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

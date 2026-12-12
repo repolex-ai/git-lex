@@ -1711,6 +1711,9 @@ pub fn fetch_and_validate_optional_kit(kit_spec: &str) -> crate::Outcome<KitFetc
     if scope != KitScope::Optional {
         return Ok(KitFetchOutcome::ScopeMismatch(scope));
     }
+    if let Err(e) = crate::remove_legacy_kit_dir(&root, &org, &repo) {
+        eprintln!("warning: could not remove the old copy of {org}/{repo} under .lex/kit/{}/: {e}", crate::LEGACY_KIT_GITHUB_ORG);
+    }
     Ok(KitFetchOutcome::Ready(kit_dir))
 }
 
@@ -1726,13 +1729,7 @@ pub fn remove_kit_install_dir(kit_spec: &str) -> std::io::Result<()> {
     if kit_dir.exists() {
         fs::remove_dir_all(&kit_dir)?;
     }
-    if org == crate::KIT_GITHUB_ORG && repo.starts_with("git-lex-kit-") {
-        let legacy_dir = crate::layout::kit_dir(&root, crate::LEGACY_KIT_GITHUB_ORG, &repo);
-        if legacy_dir.exists() {
-            fs::remove_dir_all(&legacy_dir)?;
-        }
-    }
-    Ok(())
+    crate::remove_legacy_kit_dir(&root, &org, &repo)
 }
 
 #[cfg(test)]

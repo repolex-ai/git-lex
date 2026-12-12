@@ -50,7 +50,13 @@ fn fetch_kit_for_update(kit_spec: &str, sha: Option<&str>) -> Outcome<bool> {
         let _ = fs::remove_dir_all(&fetched);
         return ok;
     }
-    replace_dir(&fetched, &kit_dir)
+    let replaced = replace_dir(&fetched, &kit_dir)?;
+    if replaced {
+        if let Err(e) = git_lex::remove_legacy_kit_dir(&root, &org, &repo) {
+            eprintln!("warning: could not remove the old copy of {org}/{repo} under .lex/kit/{}/: {e}", git_lex::LEGACY_KIT_GITHUB_ORG);
+        }
+    }
+    Ok(replaced)
 }
 
 /// A folder next to `dir`, named after it: `.<name>.<what>`.
