@@ -213,6 +213,8 @@ These are in your WORKING FILES, not history — fix the listed files and the wa
     clock.mark("document dates");
 
     describe_graphs(&store).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
+    write_default_graph_statement(&store, SYNCED_UNDER_PREDICATE, &crate::walkcache::context_hash(&root))
+        .map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     write_synced_to(&store, &head_sha).map_err(|e| Failure::new(format!("ERROR: {e}")))?;
     store
         .flush()
@@ -284,6 +286,14 @@ fn gate_default_branch(root: &std::path::Path) -> Outcome {
 fn already_synced(store: &Store, root: &std::path::Path, head_sha: &str) -> bool {
     use oxigraph::model::NamedOrBlankNode;
     if synced_marker(store).as_deref() != Some(head_sha) {
+        return false;
+    }
+    // The now view depends on the program and the kits' ontology as well as
+    // the commit: a new build or a kit-update at the same commit reads the
+    // same files into other statements.
+    if default_graph_statement(store, SYNCED_UNDER_PREDICATE).as_deref()
+        != Some(crate::walkcache::context_hash(root).as_str())
+    {
         return false;
     }
     let (now, ontology) = (now_graph_iri(), crate::git::graph_uri("repo-ontology"));
@@ -378,6 +388,11 @@ pub fn synced_marker(store: &Store) -> Option<String> {
 /// that asks how far the store is synced reads it ([`synced_marker`]), so
 /// the answer does not depend on which other graphs the store keeps.
 pub const SYNCED_TO_PREDICATE: &str = "https://subtexture.org/ontology/git-lex/syncedTo";
+
+/// The program and kit ontology a finished sync read the files under
+/// ([`crate::walkcache::context_hash`]). A sync at the same commit under
+/// another one is not a no-op.
+const SYNCED_UNDER_PREDICATE: &str = "https://subtexture.org/ontology/git-lex/syncedUnder";
 
 fn synced_to_statement(store: &Store) -> Option<String> {
     default_graph_statement(store, SYNCED_TO_PREDICATE)
@@ -1190,6 +1205,7 @@ fn describe_graphs(store: &Store) -> Result<(), String> {
     // The unnamed graph also holds the statements about the store itself,
     // which this rewrite must not lose.
     let synced_to = synced_to_statement(store);
+    let synced_under = default_graph_statement(store, SYNCED_UNDER_PREDICATE);
     let now_copy = default_graph_statement(store, NOW_COPY_PREDICATE);
     store.clear_graph(GraphNameRef::DefaultGraph).map_err(|e| format!("cannot clear the graph descriptions: {e}"))?;
     store
@@ -1197,6 +1213,9 @@ fn describe_graphs(store: &Store) -> Result<(), String> {
         .map_err(|e| format!("the graph descriptions failed to load: {e}"))?;
     if let Some(sha) = synced_to {
         write_synced_to(store, &sha)?;
+    }
+    if let Some(context) = synced_under {
+        write_default_graph_statement(store, SYNCED_UNDER_PREDICATE, &context)?;
     }
     if let Some(mark) = now_copy {
         write_default_graph_statement(store, NOW_COPY_PREDICATE, &mark)?;
@@ -1442,6 +1461,35 @@ mod batched_rebuild_tests {
 
         forget_synced_to(&store).unwrap();
         assert_eq!(synced_to_statement(&store), None);
+    }
+
+    /// At the same commit, a store synced under another program or another
+    /// kit ontology is not already synced: its now view was read from the
+    /// files by other rules.
+    #[test]
+    fn a_new_ontology_at_the_same_commit_is_not_already_synced() {
+        let root = std::env::temp_dir().join(format!("glx-sync-under-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(crate::layout::kit_ontology_dir(&root, "t")).unwrap();
+        std::fs::write(crate::layout::repo_yml(&root), "name: x\nkit: t\n").unwrap();
+        let ttl = crate::layout::kit_ontology_dir(&root, "t").join("t.ttl");
+        std::fs::write(&ttl, "@prefix t: <https://example.org/old/> .\n").unwrap();
+        assert!(Command::new("git").args(["init", "-q"]).current_dir(&root).status().unwrap().success());
+
+        let store = Store::new().unwrap();
+        let nq = format!("<https://example.org/d> <https://example.org/p> \"v\" <{}> .\n", now_graph_iri());
+        store.load_from_reader(RdfFormat::NQuads, Cursor::new(nq.as_bytes())).unwrap();
+        write_synced_to(&store, "abc").unwrap();
+        assert!(!already_synced(&store, &root, "abc"), "a store that never said what it was synced under");
+
+        write_default_graph_statement(&store, SYNCED_UNDER_PREDICATE, &crate::walkcache::context_hash(&root)).unwrap();
+        assert!(already_synced(&store, &root, "abc"));
+        describe_graphs(&store).unwrap();
+        assert!(already_synced(&store, &root, "abc"), "rewriting the graph descriptions keeps it");
+
+        std::fs::write(&ttl, "@prefix t: <https://example.org/new/> .\n").unwrap();
+        assert!(!already_synced(&store, &root, "abc"));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A store whose statement names another commit is not synced to HEAD,
